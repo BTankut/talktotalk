@@ -72,8 +72,7 @@
       },
       "nsis": {
         "displayLanguageSelector": true,
-        "installMode": "currentUser",
-        "license": null
+        "installMode": "currentUser"
       }
     }
   },
