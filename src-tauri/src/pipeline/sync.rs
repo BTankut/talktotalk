@@ -184,7 +184,7 @@ impl Wav2LipSync {
     /// Generate lip sync data (visemes) for a segment
     pub async fn generate_lip_sync_data(
         &self,
-        audio_path: &Path,
+        _audio_path: &Path,
         start_frame: u32,
         end_frame: u32,
         segment_index: usize,

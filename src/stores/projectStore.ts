@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { invoke } from '@tauri-apps/api/core';
+// import { invoke } from '@tauri-apps/api/core';
+import { invoke } from '../utils/tauri';
 import type { Project, Segment } from '../types';
 
 interface ProjectState {

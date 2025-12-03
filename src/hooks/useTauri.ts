@@ -1,7 +1,10 @@
 import { useEffect, useState, useCallback } from 'react';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { invoke } from '@tauri-apps/api/core';
+// import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+// import { invoke } from '@tauri-apps/api/core';
+import { invoke, listen } from '../utils/tauri';
 import type { WaveformData, ModelDownloadProgress, HardwareCapabilities } from '../types';
+
+type UnlistenFn = () => void;
 
 // Hook for listening to Tauri events
 export function useTauriEvent<T>(

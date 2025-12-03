@@ -235,7 +235,7 @@ pub async fn select_video_file() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub async fn select_output_path(default_name: String) -> Result<Option<String>, String> {
+pub async fn select_output_path(_default_name: String) -> Result<Option<String>, String> {
     // This will be handled by the frontend using @tauri-apps/plugin-dialog
     Ok(None)
 }

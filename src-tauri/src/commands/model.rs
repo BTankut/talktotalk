@@ -132,7 +132,7 @@ pub async fn download_model(
     let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::models::DownloadProgress>(10);
 
     // Spawn download task
-    let model_id_clone = model_id.clone();
+    let _model_id_clone = model_id.clone();
     let app_handle_clone = app_handle.clone();
 
     tokio::spawn(async move {
