@@ -351,7 +351,8 @@ mod tests {
     #[test]
     fn test_parse_frame_rate() {
         assert_eq!(Wav2LipSync::parse_frame_rate("30/1"), 30.0);
-        assert_eq!(Wav2LipSync::parse_frame_rate("24000/1001"), 23.976);
+        // 24000/1001 ≈ 23.976 (allow small floating point difference)
+        assert!((Wav2LipSync::parse_frame_rate("24000/1001") - 23.976).abs() < 0.001);
         assert_eq!(Wav2LipSync::parse_frame_rate("25"), 25.0);
     }
 
