@@ -1,4 +1,5 @@
 mod database;
+mod models;
 
 use tracing_subscriber;
 
@@ -24,8 +25,19 @@ pub fn run() {
                 .expect("Failed to get app data directory");
 
             // Initialize database
-            database::init_database(app_data_dir)
+            database::init_database(app_data_dir.clone())
                 .expect("Failed to initialize database");
+
+            // Initialize model manager
+            let models_dir = app_data_dir.join("models");
+            models::ModelManager::init(models_dir.clone())
+                .expect("Failed to initialize model manager");
+
+            // Register default models in database
+            let rt = tokio::runtime::Runtime::new().expect("Failed to create runtime");
+            rt.block_on(async {
+                models::ensure_models_registered(&models_dir).await
+            }).expect("Failed to register models");
 
             tracing::info!("TalkToTalk application started");
             Ok(())
