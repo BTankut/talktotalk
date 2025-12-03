@@ -129,7 +129,7 @@ pub async fn download_model(
     let downloader = ModelDownloader::new(models_dir);
 
     // Create progress channel
-    let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::models::DownloadProgress>(10);
 
     // Spawn download task
     let model_id_clone = model_id.clone();

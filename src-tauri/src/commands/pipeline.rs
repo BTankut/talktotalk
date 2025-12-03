@@ -3,7 +3,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
 use crate::audio::AudioExtractor;
@@ -449,20 +449,26 @@ pub async fn resume_pipeline(
 #[tauri::command]
 pub async fn cancel_pipeline(project_id: String) -> Result<(), String> {
     let state = get_pipeline_state();
-    let mut state_guard = state.lock();
 
-    if state_guard.current_project_id.as_ref() != Some(&project_id) {
-        return Err("Project is not being processed".to_string());
-    }
+    // Extract sender before await to avoid holding MutexGuard across await
+    let sender = {
+        let mut state_guard = state.lock();
 
-    // Send cancel signal
-    if let Some(sender) = state_guard.cancel_sender.take() {
+        if state_guard.current_project_id.as_ref() != Some(&project_id) {
+            return Err("Project is not being processed".to_string());
+        }
+
+        state_guard.stage = PipelineStage::Idle;
+        state_guard.current_project_id = None;
+        state_guard.is_paused = false;
+
+        state_guard.cancel_sender.take()
+    };
+
+    // Send cancel signal outside of lock
+    if let Some(sender) = sender {
         let _ = sender.send(()).await;
     }
-
-    state_guard.stage = PipelineStage::Idle;
-    state_guard.current_project_id = None;
-    state_guard.is_paused = false;
 
     database::projects::update_status(&project_id, ProjectStatus::Created)
         .map_err(|e| e.to_string())?;
