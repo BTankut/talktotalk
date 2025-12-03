@@ -705,3 +705,109 @@ pub mod speakers {
         Ok(())
     }
 }
+
+// CLI-compatible initialization
+pub fn init() -> Result<()> {
+    let data_dir = dirs::data_local_dir()
+        .context("Could not find data directory")?
+        .join("talktotalk");
+    init_database(data_dir)
+}
+
+// Re-export for CLI compatibility - extended Project struct
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectCompat {
+    pub id: String,
+    pub name: String,
+    pub video_path: String,
+    pub audio_path: Option<String>,
+    pub source_language: String,
+    pub target_language: String,
+    pub status: ProjectStatus,
+    pub created_at: String,
+    pub updated_at: String,
+    pub duration: Option<f64>,
+    pub frame_rate: Option<f32>,
+    pub resolution: Option<String>,
+}
+
+// Extended segment struct for CLI
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentCompat {
+    pub id: i64,
+    pub project_id: String,
+    pub index: i32,
+    pub start_time: f64,
+    pub end_time: f64,
+    pub original_text: String,
+    pub translated_text: Option<String>,
+    pub speaker_id: Option<i32>,
+    pub status: SegmentStatus,
+}
+
+// CLI-compatible project operations
+impl ProjectCompat {
+    pub fn to_project(&self) -> Project {
+        Project {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            source_video_path: self.video_path.clone(),
+            source_language: self.source_language.clone(),
+            target_language: self.target_language.clone(),
+            status: self.status.clone(),
+            total_duration: self.duration.unwrap_or(0.0),
+            processed_duration: 0.0,
+            created_at: self.created_at.clone(),
+            updated_at: self.updated_at.clone(),
+        }
+    }
+
+    pub fn from_project(p: Project) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            video_path: p.source_video_path,
+            audio_path: None,
+            source_language: p.source_language,
+            target_language: p.target_language,
+            status: p.status,
+            created_at: p.created_at,
+            updated_at: p.updated_at,
+            duration: Some(p.total_duration),
+            frame_rate: None,
+            resolution: None,
+        }
+    }
+}
+
+impl SegmentCompat {
+    pub fn to_segment(&self) -> Segment {
+        Segment {
+            id: self.id,
+            project_id: self.project_id.clone(),
+            segment_index: self.index,
+            start_time: self.start_time,
+            end_time: self.end_time,
+            original_text: Some(self.original_text.clone()),
+            translated_text: self.translated_text.clone(),
+            speaker_id: self.speaker_id.unwrap_or(0),
+            audio_path: None,
+            lip_sync_path: None,
+            status: self.status.clone(),
+        }
+    }
+
+    pub fn from_segment(s: Segment) -> Self {
+        Self {
+            id: s.id,
+            project_id: s.project_id,
+            index: s.segment_index,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            original_text: s.original_text.unwrap_or_default(),
+            translated_text: s.translated_text,
+            speaker_id: Some(s.speaker_id),
+            status: s.status,
+        }
+    }
+}

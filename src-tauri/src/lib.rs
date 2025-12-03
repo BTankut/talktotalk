@@ -1,12 +1,15 @@
 mod audio;
+#[cfg(feature = "gui")]
 mod commands;
-mod database;
-mod models;
+pub mod database;
+pub mod models;
 mod pipeline;
+pub mod cli;
 
+#[cfg(feature = "gui")]
 use tauri::Manager;
-use tracing_subscriber;
 
+#[cfg(feature = "gui")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Initialize logging

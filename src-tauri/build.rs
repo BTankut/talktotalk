@@ -1,3 +1,5 @@
 fn main() {
-    tauri_build::build()
+    // Only run tauri build when GUI feature is enabled
+    #[cfg(feature = "gui")]
+    tauri_build::build();
 }
