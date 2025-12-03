@@ -1,39 +1,92 @@
+<div align="center">
+
 # TalkToTalk
 
-Fully offline AI-powered video dubbing application.
+**Fully Offline AI-Powered Video Dubbing Application**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev)
+[![Rust](https://img.shields.io/badge/Rust-1.75+-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+
+[Features](#features) | [Installation](#installation) | [Usage](#usage) | [Development](#development) | [Contributing](#contributing)
+
+---
+
+<img src="docs/screenshot.png" alt="TalkToTalk Screenshot" width="800" />
+
+*Transform videos into any language while preserving the original speaker's voice*
+
+</div>
+
+## Overview
+
+TalkToTalk is a desktop application that enables seamless video dubbing using state-of-the-art AI models. All processing happens locally on your machine - no internet connection required, no data leaves your device.
+
+### Why TalkToTalk?
+
+- **Complete Privacy**: Your videos never leave your computer
+- **No Subscriptions**: One-time download, unlimited use
+- **Professional Quality**: Industry-leading AI models for natural results
+- **Cross-Platform**: Works on macOS, Windows, and Linux
 
 ## Features
 
-- **Speech-to-Text**: Whisper-based transcription supporting 20+ languages
-- **Translation**: NLLB-powered translation supporting 200+ languages
-- **Voice Cloning**: XTTS-based voice synthesis that preserves speaker characteristics
-- **Lip Sync**: Wav2Lip-powered lip synchronization
-- **Fully Offline**: All processing happens locally - no data leaves your machine
+| Feature | Description |
+|---------|-------------|
+| **Speech-to-Text** | Whisper-based transcription supporting 20+ languages with word-level timestamps |
+| **Translation** | NLLB-powered neural machine translation for 200+ language pairs |
+| **Voice Cloning** | XTTS-based voice synthesis that preserves speaker characteristics and emotions |
+| **Lip Sync** | Wav2Lip-powered lip synchronization for natural-looking results |
+| **Segment Editor** | Fine-tune transcriptions and translations before processing |
+| **Batch Processing** | Process multiple videos in sequence |
+| **Export Options** | Multiple output formats and quality settings |
 
-## Requirements
+## System Requirements
 
-- **OS**: macOS 10.15+, Windows 10+, or Linux
-- **RAM**: 8GB minimum, 16GB recommended
-- **Storage**: 10GB for models + project space
-- **GPU**: Optional but recommended for faster processing
+| Component | Minimum | Recommended |
+|-----------|---------|-------------|
+| **OS** | macOS 10.15+ / Windows 10+ / Linux | macOS 12+ / Windows 11 |
+| **CPU** | 4 cores | 8+ cores (Apple Silicon / AMD Ryzen) |
+| **RAM** | 8 GB | 16 GB+ |
+| **Storage** | 15 GB | 30 GB+ (for models + projects) |
+| **GPU** | - | Metal / CUDA compatible (optional) |
+
+### Dependencies
+
 - **FFmpeg**: Required for audio/video processing
+  ```bash
+  # macOS
+  brew install ffmpeg
+
+  # Ubuntu/Debian
+  sudo apt install ffmpeg
+
+  # Windows (with Chocolatey)
+  choco install ffmpeg
+  ```
 
 ## Installation
 
-### From Release
+### Download Release
 
-1. Download the latest release for your platform
-2. Install the application
-3. On first run, download the required AI models (~4.5GB)
+1. Visit the [Releases](https://github.com/talktotalk/talktotalk/releases) page
+2. Download the installer for your platform:
+   - macOS: `TalkToTalk_x.x.x_universal.dmg`
+   - Windows: `TalkToTalk_x.x.x_x64-setup.exe`
+   - Linux: `TalkToTalk_x.x.x_amd64.AppImage`
+3. Install and launch the application
+4. On first run, download the required AI models (~4.5 GB)
 
-### From Source
+### Build from Source
 
 ```bash
 # Clone the repository
 git clone https://github.com/talktotalk/talktotalk.git
 cd talktotalk
 
-# Install dependencies
+# Install Node.js dependencies
 npm install
 
 # Run in development mode
@@ -45,48 +98,149 @@ npm run tauri build
 
 ## Usage
 
-1. **Create a Project**: Click "New Project" and select a video file
-2. **Configure**: Choose source and target languages
-3. **Process**: Click "Start Pipeline" to begin processing
-4. **Review**: Edit transcriptions and translations as needed
-5. **Export**: Export the dubbed video in your preferred format
+### Quick Start
 
-## Pipeline Stages
+1. **Create Project** - Click "New Project" and select a video file
+2. **Configure** - Choose your target language (source is auto-detected)
+3. **Process** - Click "Start Pipeline" and wait for processing
+4. **Review** - Edit segments if needed for perfect results
+5. **Export** - Save your dubbed video
 
-1. **Audio Extraction**: Extracts audio track from video
-2. **Transcription**: Converts speech to text with timestamps
-3. **Translation**: Translates text to target language
-4. **Voice Cloning**: Generates speech in cloned voice
-5. **Lip Sync**: Synchronizes lip movements with new audio
-6. **Compositing**: Merges processed video and audio
+### Pipeline Stages
+
+```
+┌──────────────┐    ┌───────────────┐    ┌─────────────┐
+│    Video     │───>│    Audio      │───>│  Whisper    │
+│    Input     │    │  Extraction   │    │  STT        │
+└──────────────┘    └───────────────┘    └──────┬──────┘
+                                                │
+┌──────────────┐    ┌───────────────┐    ┌──────▼──────┐
+│    Final     │<───│   Wav2Lip     │<───│    NLLB     │
+│    Video     │    │   Lip Sync    │    │  Translate  │
+└──────────────┘    └───────┬───────┘    └──────┬──────┘
+                            │                   │
+                    ┌───────▼───────┐    ┌──────▼──────┐
+                    │  Composite    │<───│    XTTS     │
+                    │    Video      │    │  Voice Clone│
+                    └───────────────┘    └─────────────┘
+```
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| `N` | New Project |
+| `Space` | Play/Pause Preview |
+| `Cmd/Ctrl + S` | Save Project |
+| `Cmd/Ctrl + E` | Export Video |
+| `Esc` | Close Modal |
 
 ## Development
 
+### Project Structure
+
+```
+talktotalk/
+├── src/                    # React frontend
+│   ├── components/         # UI components
+│   ├── stores/             # Zustand state stores
+│   ├── hooks/              # Custom React hooks
+│   └── types/              # TypeScript definitions
+├── src-tauri/              # Rust backend
+│   ├── src/
+│   │   ├── commands/       # Tauri commands
+│   │   ├── pipeline/       # AI processing pipeline
+│   │   ├── models/         # Model management
+│   │   └── database/       # SQLite operations
+│   └── Cargo.toml
+├── package.json
+└── tauri.conf.json
+```
+
+### Tech Stack
+
+**Frontend**
+- React 19 with TypeScript
+- Tailwind CSS v4
+- Zustand (state management)
+- XState (pipeline state machine)
+
+**Backend**
+- Rust with Tauri 2.0
+- SQLite (project storage)
+- ONNX Runtime (AI inference)
+
+**AI Models**
+- [Whisper](https://github.com/openai/whisper) - Speech recognition
+- [NLLB](https://github.com/facebookresearch/fairseq/tree/nllb) - Translation
+- [XTTS](https://github.com/coqui-ai/TTS) - Voice synthesis
+- [Wav2Lip](https://github.com/Rudrabha/Wav2Lip) - Lip synchronization
+
+### Running Tests
+
 ```bash
-# Run frontend tests
+# Frontend tests
 npm run test
 
-# Run backend tests
-npm run test:rust
+# Rust backend tests
+cd src-tauri && cargo test
 
-# Run all tests
+# All tests
 npm run test:all
 ```
 
-## Tech Stack
+### CLI Mode
 
-- **Frontend**: React 18, TypeScript, Tailwind CSS, XState, Zustand
-- **Backend**: Rust, Tauri 2.0, SQLite
-- **AI Models**: Whisper, NLLB, XTTS, Wav2Lip (ONNX Runtime)
+TalkToTalk also includes a CLI for automation and scripting:
+
+```bash
+# Process a video
+talktotalk process input.mp4 --target-lang es --output output.mp4
+
+# List available models
+talktotalk models list
+
+# Download models
+talktotalk models download whisper-medium
+```
+
+## Contributing
+
+Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) before submitting a PR.
+
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'feat: add amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
+
+## Roadmap
+
+- [ ] Real-time preview during processing
+- [ ] Multi-speaker detection and cloning
+- [ ] Subtitle export (SRT, VTT)
+- [ ] Cloud processing option (optional)
+- [ ] Plugin system for custom models
+- [ ] Mobile companion app
 
 ## License
 
-MIT License
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## Acknowledgments
 
-- [OpenAI Whisper](https://github.com/openai/whisper)
-- [Meta NLLB](https://github.com/facebookresearch/fairseq/tree/nllb)
-- [Coqui XTTS](https://github.com/coqui-ai/TTS)
-- [Wav2Lip](https://github.com/Rudrabha/Wav2Lip)
-- [Tauri](https://tauri.app)
+- [OpenAI Whisper](https://github.com/openai/whisper) - Speech recognition model
+- [Meta NLLB](https://github.com/facebookresearch/fairseq/tree/nllb) - Translation model
+- [Coqui XTTS](https://github.com/coqui-ai/TTS) - Voice synthesis
+- [Wav2Lip](https://github.com/Rudrabha/Wav2Lip) - Lip synchronization
+- [Tauri](https://tauri.app) - Desktop application framework
+
+---
+
+<div align="center">
+
+**[Website](https://talktotalk.app)** | **[Documentation](https://docs.talktotalk.app)** | **[Discord](https://discord.gg/talktotalk)**
+
+Made with love for content creators worldwide
+
+</div>
