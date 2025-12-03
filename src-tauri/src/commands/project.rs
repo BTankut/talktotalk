@@ -1,0 +1,240 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::audio::AudioExtractor;
+use crate::database::{self, Project, ProjectStatus, Segment, SegmentStatus};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectResponse {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "sourceVideoPath")]
+    pub source_video_path: String,
+    #[serde(rename = "sourceLanguage")]
+    pub source_language: String,
+    #[serde(rename = "targetLanguage")]
+    pub target_language: String,
+    pub status: String,
+    #[serde(rename = "totalDuration")]
+    pub total_duration: f64,
+    #[serde(rename = "processedDuration")]
+    pub processed_duration: f64,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+impl From<Project> for ProjectResponse {
+    fn from(p: Project) -> Self {
+        ProjectResponse {
+            id: p.id,
+            name: p.name,
+            source_video_path: p.source_video_path,
+            source_language: p.source_language,
+            target_language: p.target_language,
+            status: p.status.to_string(),
+            total_duration: p.total_duration,
+            processed_duration: p.processed_duration,
+            created_at: p.created_at,
+            updated_at: p.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SegmentResponse {
+    pub id: i64,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    #[serde(rename = "segmentIndex")]
+    pub segment_index: i32,
+    #[serde(rename = "startTime")]
+    pub start_time: f64,
+    #[serde(rename = "endTime")]
+    pub end_time: f64,
+    #[serde(rename = "originalText")]
+    pub original_text: Option<String>,
+    #[serde(rename = "translatedText")]
+    pub translated_text: Option<String>,
+    #[serde(rename = "speakerId")]
+    pub speaker_id: i32,
+    #[serde(rename = "audioPath")]
+    pub audio_path: Option<String>,
+    #[serde(rename = "lipSyncPath")]
+    pub lip_sync_path: Option<String>,
+    pub status: String,
+}
+
+impl From<Segment> for SegmentResponse {
+    fn from(s: Segment) -> Self {
+        SegmentResponse {
+            id: s.id,
+            project_id: s.project_id,
+            segment_index: s.segment_index,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            original_text: s.original_text,
+            translated_text: s.translated_text,
+            speaker_id: s.speaker_id,
+            audio_path: s.audio_path,
+            lip_sync_path: s.lip_sync_path,
+            status: s.status.to_string(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn create_project(
+    name: String,
+    video_path: String,
+    target_lang: String,
+) -> Result<ProjectResponse, String> {
+    // Validate video file exists
+    if !std::path::Path::new(&video_path).exists() {
+        return Err("Video file not found".to_string());
+    }
+
+    // Get video duration
+    let extractor = AudioExtractor::new().map_err(|e| e.to_string())?;
+    let duration = extractor
+        .get_video_duration(std::path::Path::new(&video_path))
+        .map_err(|e| e.to_string())?;
+
+    let project = Project {
+        id: Uuid::new_v4().to_string(),
+        name,
+        source_video_path: video_path,
+        source_language: "auto".to_string(),
+        target_language: target_lang,
+        status: ProjectStatus::Created,
+        total_duration: duration,
+        processed_duration: 0.0,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+    };
+
+    database::projects::create(&project).map_err(|e| e.to_string())?;
+
+    tracing::info!("Created project: {} ({})", project.name, project.id);
+    Ok(ProjectResponse::from(project))
+}
+
+#[tauri::command]
+pub async fn get_projects() -> Result<Vec<ProjectResponse>, String> {
+    let projects = database::projects::get_all().map_err(|e| e.to_string())?;
+    Ok(projects.into_iter().map(ProjectResponse::from).collect())
+}
+
+#[tauri::command]
+pub async fn get_project(id: String) -> Result<ProjectResponse, String> {
+    let project = database::projects::get(&id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Project not found".to_string())?;
+
+    Ok(ProjectResponse::from(project))
+}
+
+#[tauri::command]
+pub async fn delete_project(id: String) -> Result<(), String> {
+    // Delete segments first
+    database::segments::delete_by_project(&id).map_err(|e| e.to_string())?;
+
+    // Delete checkpoints
+    database::checkpoints::delete_by_project(&id).map_err(|e| e.to_string())?;
+
+    // Delete speakers
+    database::speakers::delete_by_project(&id).map_err(|e| e.to_string())?;
+
+    // Delete project
+    database::projects::delete(&id).map_err(|e| e.to_string())?;
+
+    tracing::info!("Deleted project: {}", id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_segments(project_id: String) -> Result<Vec<SegmentResponse>, String> {
+    let segments = database::segments::get_by_project(&project_id).map_err(|e| e.to_string())?;
+    Ok(segments.into_iter().map(SegmentResponse::from).collect())
+}
+
+#[tauri::command]
+pub async fn update_segment(
+    id: i64,
+    translated_text: Option<String>,
+) -> Result<(), String> {
+    // Get existing segment
+    let segments = database::segments::get_by_project("")
+        .map_err(|e| e.to_string())?;
+
+    let mut segment = segments
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| "Segment not found".to_string())?;
+
+    if let Some(text) = translated_text {
+        segment.translated_text = Some(text);
+    }
+
+    database::segments::update(&segment).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaveformData {
+    pub samples: Vec<f32>,
+    #[serde(rename = "sampleRate")]
+    pub sample_rate: u32,
+    pub duration: f64,
+}
+
+#[tauri::command]
+pub async fn get_waveform(
+    project_id: String,
+    app_handle: tauri::AppHandle,
+) -> Result<WaveformData, String> {
+    let project = database::projects::get(&project_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Project not found".to_string())?;
+
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?;
+
+    let audio_path = app_data_dir
+        .join("projects")
+        .join(&project_id)
+        .join("audio.wav");
+
+    // If audio doesn't exist yet, return empty waveform
+    if !audio_path.exists() {
+        return Ok(WaveformData {
+            samples: vec![],
+            sample_rate: 16000,
+            duration: project.total_duration,
+        });
+    }
+
+    let samples = crate::audio::generate_waveform(&audio_path, 500)
+        .map_err(|e| e.to_string())?;
+
+    Ok(WaveformData {
+        samples,
+        sample_rate: 16000,
+        duration: project.total_duration,
+    })
+}
+
+#[tauri::command]
+pub async fn select_video_file() -> Result<Option<String>, String> {
+    // This will be handled by the frontend using @tauri-apps/plugin-dialog
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn select_output_path(default_name: String) -> Result<Option<String>, String> {
+    // This will be handled by the frontend using @tauri-apps/plugin-dialog
+    Ok(None)
+}

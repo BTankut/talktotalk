@@ -1,13 +1,9 @@
 mod audio;
+mod commands;
 mod database;
 mod models;
 
 use tracing_subscriber;
-
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -43,7 +39,37 @@ pub fn run() {
             tracing::info!("TalkToTalk application started");
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(tauri::generate_handler![
+            // Health check
+            commands::health_check,
+            // Project commands
+            commands::create_project,
+            commands::get_projects,
+            commands::get_project,
+            commands::delete_project,
+            commands::get_segments,
+            commands::update_segment,
+            commands::get_waveform,
+            commands::select_video_file,
+            commands::select_output_path,
+            // Pipeline commands
+            commands::start_pipeline,
+            commands::pause_pipeline,
+            commands::resume_pipeline,
+            commands::cancel_pipeline,
+            commands::export_video,
+            // Model commands
+            commands::get_models,
+            commands::get_model_status,
+            commands::download_model,
+            commands::delete_model,
+            commands::load_model,
+            commands::unload_model,
+            // Settings commands
+            commands::get_setting,
+            commands::set_setting,
+            commands::get_all_settings,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
