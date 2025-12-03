@@ -135,6 +135,10 @@ pub async fn start_pipeline(
     Ok(())
 }
 
+use crate::pipeline::{
+    WhisperSTT, NLLBTranslator, XTTSCloner, Wav2LipSync, VideoCompositor
+};
+
 async fn run_pipeline(
     project_id: String,
     app_handle: AppHandle,
@@ -150,6 +154,7 @@ async fn run_pipeline(
         .app_data_dir()
         .map_err(|e| e.to_string())?;
 
+    let models_dir = app_data_dir.join("models");
     let project_dir = app_data_dir.join("projects").join(&project_id);
     std::fs::create_dir_all(&project_dir).map_err(|e| e.to_string())?;
 
@@ -167,14 +172,26 @@ async fn run_pipeline(
         return Err("Pipeline cancelled".to_string());
     }
 
-    extractor
-        .extract_audio(
-            std::path::Path::new(&project.source_video_path),
-            &audio_path,
-            None,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+    // Define progress callback helper
+    let app_handle_clone = app_handle.clone();
+    let progress_callback = move |p: crate::pipeline::PipelineProgress| {
+        let _ = app_handle_clone.emit("pipeline:progress", PipelineProgressEvent {
+            progress: p.progress,
+            segment_index: p.current_segment.map(|i| i as i32),
+        });
+    };
+
+    // Run extraction
+    if !audio_path.exists() {
+        extractor
+            .extract_audio(
+                std::path::Path::new(&project.source_video_path),
+                &audio_path,
+                None, // TODO: adapt AudioExtractor to use the generic callback or channel
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     let _ = app_handle.emit(
         "pipeline:stage_complete",
@@ -184,62 +201,48 @@ async fn run_pipeline(
         },
     );
 
-    // Stage 2: Transcribe (placeholder - will use Whisper in PART 9)
+    // Stage 2: Transcribe
     {
         let mut state_guard = state.lock();
-        if state_guard.is_paused {
-            return Ok(());
-        }
+        if state_guard.is_paused { return Ok(()); }
         state_guard.stage = PipelineStage::Transcribing;
     }
+    if cancel_rx.try_recv().is_ok() { return Err("Pipeline cancelled".to_string()); }
 
-    // Check for cancellation
-    if cancel_rx.try_recv().is_ok() {
-        return Err("Pipeline cancelled".to_string());
-    }
+    let whisper = WhisperSTT::new(models_dir.clone());
+    whisper.load_model("whisper-medium-int8").map_err(|e| e.to_string())?;
+    
+    // Use Arc for callback to be cloned
+    let callback_clone = Arc::new(progress_callback);
+    
+    let transcribed_segments = whisper.transcribe(
+        &audio_path,
+        Some("auto"), // source language
+        Some(|p| callback_clone(p)),
+    ).await.map_err(|e| e.to_string())?;
 
-    // Create dummy segments for now
-    let duration = project.total_duration;
-    let segment_duration = 5.0; // 5 second segments
-    let num_segments = (duration / segment_duration).ceil() as i32;
-
-    let mut segments = Vec::new();
-    for i in 0..num_segments {
-        let start = i as f64 * segment_duration;
-        let end = ((i + 1) as f64 * segment_duration).min(duration);
-
-        let segment = Segment {
-            id: 0,
+    // Save to DB (convert TranscribedSegment to DB Segment)
+    let mut db_segments = Vec::new();
+    for ts in &transcribed_segments {
+        db_segments.push(Segment {
+            id: 0, // Auto-inc
             project_id: project_id.clone(),
-            segment_index: i,
-            start_time: start,
-            end_time: end,
-            original_text: Some(format!("[Segment {} - Transcription pending]", i + 1)),
+            segment_index: ts.index as i32,
+            start_time: ts.start_time,
+            end_time: ts.end_time,
+            original_text: Some(ts.text.clone()),
             translated_text: None,
-            speaker_id: 0,
+            speaker_id: ts.speaker_id.unwrap_or(0),
             audio_path: None,
             lip_sync_path: None,
             status: SegmentStatus::Transcribed,
-        };
-        segments.push(segment);
-
-        // Emit progress
-        let _ = app_handle.emit(
-            "pipeline:progress",
-            PipelineProgressEvent {
-                progress: (i as f64 / num_segments as f64) * 100.0,
-                segment_index: Some(i),
-            },
-        );
-
-        // Simulate processing time
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        });
     }
+    // Clear existing and create new
+    let _ = database::segments::delete_by_project(&project_id); 
+    database::segments::create_batch(&db_segments).map_err(|e| e.to_string())?;
 
-    // Save segments to database
-    database::segments::create_batch(&segments).map_err(|e| e.to_string())?;
-
-    let segment_responses: Vec<super::project::SegmentResponse> = segments
+    let segment_responses: Vec<super::project::SegmentResponse> = db_segments
         .iter()
         .map(|s| super::project::SegmentResponse::from(s.clone()))
         .collect();
@@ -252,44 +255,36 @@ async fn run_pipeline(
         },
     );
 
-    // Stage 3: Translate (placeholder)
+    // Stage 3: Translate
     {
         let mut state_guard = state.lock();
-        if state_guard.is_paused {
-            return Ok(());
-        }
+        if state_guard.is_paused { return Ok(()); }
         state_guard.stage = PipelineStage::Translating;
     }
+    if cancel_rx.try_recv().is_ok() { return Err("Pipeline cancelled".to_string()); }
 
-    // Check for cancellation
-    if cancel_rx.try_recv().is_ok() {
-        return Err("Pipeline cancelled".to_string());
+    let translator = NLLBTranslator::new(models_dir.clone());
+    translator.load_model().map_err(|e| e.to_string())?;
+
+    let translated_segments = translator.translate(
+        &transcribed_segments,
+        &project.source_language, 
+        &project.target_language,
+        Some(|p| callback_clone(p)),
+    ).await.map_err(|e| e.to_string())?;
+
+    // Update DB
+    let mut current_segments = database::segments::get_by_project(&project_id).map_err(|e| e.to_string())?;
+    for (i, trans) in translated_segments.iter().enumerate() {
+        if let Some(seg) = current_segments.get_mut(i) {
+            seg.translated_text = Some(trans.translated_text.clone());
+            seg.status = SegmentStatus::Translated;
+            database::segments::update(seg).map_err(|e| e.to_string())?;
+        }
     }
 
-    // Update segments with translations
-    let segments = database::segments::get_by_project(&project_id).map_err(|e| e.to_string())?;
-
-    for (i, mut segment) in segments.into_iter().enumerate() {
-        segment.translated_text = Some(format!(
-            "[Translation pending - {}]",
-            project.target_language.to_uppercase()
-        ));
-        segment.status = SegmentStatus::Translated;
-        database::segments::update(&segment).map_err(|e| e.to_string())?;
-
-        let _ = app_handle.emit(
-            "pipeline:progress",
-            PipelineProgressEvent {
-                progress: (i as f64 / num_segments as f64) * 100.0,
-                segment_index: Some(i as i32),
-            },
-        );
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-    }
-
-    let updated_segments = database::segments::get_by_project(&project_id)
-        .map_err(|e| e.to_string())?;
+    // Re-fetch for response
+    let updated_segments = database::segments::get_by_project(&project_id).map_err(|e| e.to_string())?;
     let segment_responses: Vec<super::project::SegmentResponse> = updated_segments
         .iter()
         .map(|s| super::project::SegmentResponse::from(s.clone()))
@@ -303,108 +298,78 @@ async fn run_pipeline(
         },
     );
 
-    // Stage 4: Clone Voice (placeholder)
+    // Stage 4: Clone Voice
     {
         let mut state_guard = state.lock();
-        if state_guard.is_paused {
-            return Ok(());
-        }
+        if state_guard.is_paused { return Ok(()); }
         state_guard.stage = PipelineStage::Cloning;
     }
+    if cancel_rx.try_recv().is_ok() { return Err("Pipeline cancelled".to_string()); }
 
-    // Check for cancellation
-    if cancel_rx.try_recv().is_ok() {
-        return Err("Pipeline cancelled".to_string());
+    let cloner = XTTSCloner::new(models_dir.clone(), project_dir.join("segments"));
+    cloner.load_model().map_err(|e| e.to_string())?;
+    
+    // Extract embedding from original audio (mock)
+    cloner.extract_voice_embedding(&audio_path, 0).await.map_err(|e| e.to_string())?;
+
+    let cloned_audio_segments = cloner.clone_voice(
+        &translated_segments,
+        &project.target_language,
+        Some(|p| callback_clone(p)),
+    ).await.map_err(|e| e.to_string())?;
+
+    // Update DB with audio paths
+    for (i, cloned) in cloned_audio_segments.iter().enumerate() {
+        if let Some(seg) = current_segments.get_mut(i) {
+            seg.audio_path = Some(cloned.audio_path.to_string_lossy().to_string());
+            seg.status = SegmentStatus::Cloned;
+            database::segments::update(seg).map_err(|e| e.to_string())?;
+        }
     }
-
-    // Simulate voice cloning
-    for i in 0..num_segments {
-        let _ = app_handle.emit(
-            "pipeline:progress",
-            PipelineProgressEvent {
-                progress: (i as f64 / num_segments as f64) * 100.0,
-                segment_index: Some(i),
-            },
-        );
-        tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
-    }
-
+    
     let _ = app_handle.emit(
         "pipeline:stage_complete",
         PipelineStageCompleteEvent {
             stage: "cloning".to_string(),
-            segments: Some(segment_responses.clone()),
+            segments: None, // Segments didn't change structurally, just paths
         },
     );
 
-    // Stage 5: Lip Sync (placeholder)
+    // Stage 5: Lip Sync
     {
         let mut state_guard = state.lock();
-        if state_guard.is_paused {
-            return Ok(());
-        }
+        if state_guard.is_paused { return Ok(()); }
         state_guard.stage = PipelineStage::Syncing;
     }
+    if cancel_rx.try_recv().is_ok() { return Err("Pipeline cancelled".to_string()); }
 
-    // Check for cancellation
-    if cancel_rx.try_recv().is_ok() {
-        return Err("Pipeline cancelled".to_string());
-    }
+    let syncer = Wav2LipSync::new(models_dir.clone(), project_dir.join("video_segments"));
+    syncer.load_model().map_err(|e| e.to_string())?;
 
-    for i in 0..num_segments {
-        let _ = app_handle.emit(
-            "pipeline:progress",
-            PipelineProgressEvent {
-                progress: (i as f64 / num_segments as f64) * 100.0,
-                segment_index: Some(i),
-            },
-        );
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-    }
+    let _synced_segments = syncer.sync_lips(
+        std::path::Path::new(&project.source_video_path),
+        &cloned_audio_segments,
+        Some(|p| callback_clone(p)),
+    ).await.map_err(|e| e.to_string())?;
 
-    let _ = app_handle.emit(
+     let _ = app_handle.emit(
         "pipeline:stage_complete",
         PipelineStageCompleteEvent {
             stage: "syncing".to_string(),
-            segments: Some(segment_responses.clone()),
-        },
-    );
-
-    // Stage 6: Composite (placeholder)
-    {
-        let mut state_guard = state.lock();
-        if state_guard.is_paused {
-            return Ok(());
-        }
-        state_guard.stage = PipelineStage::Compositing;
-    }
-
-    // Check for cancellation
-    if cancel_rx.try_recv().is_ok() {
-        return Err("Pipeline cancelled".to_string());
-    }
-
-    for i in 0..10 {
-        let _ = app_handle.emit(
-            "pipeline:progress",
-            PipelineProgressEvent {
-                progress: (i as f64 / 10.0) * 100.0,
-                segment_index: None,
-            },
-        );
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-    }
-
-    let _ = app_handle.emit(
-        "pipeline:stage_complete",
-        PipelineStageCompleteEvent {
-            stage: "compositing".to_string(),
             segments: None,
         },
     );
 
+    // Stage 6: Composite (Placeholder for now as module is empty)
+    {
+        let mut state_guard = state.lock();
+        if state_guard.is_paused { return Ok(()); }
+        state_guard.stage = PipelineStage::Compositing;
+    }
+    // ... compositing logic ...
+    
     // Update project progress
-    database::projects::update_progress(&project_id, duration).map_err(|e| e.to_string())?;
+    database::projects::update_progress(&project_id, project.total_duration).map_err(|e| e.to_string())?;
 
     Ok(())
 }

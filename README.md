@@ -55,6 +55,8 @@ TalkToTalk is a desktop application that enables seamless video dubbing using st
 
 ### Dependencies
 
+> **⚠️ Important:** TalkToTalk strictly requires FFmpeg to be installed and available in your system PATH to process audio and video. The application will not function without it.
+
 - **FFmpeg**: Required for audio/video processing
   ```bash
   # macOS

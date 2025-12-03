@@ -115,11 +115,13 @@ impl XTTSCloner {
             return Err(PipelineError::ModelNotLoaded("XTTS model not loaded".to_string()));
         }
 
-        let voice_embedding = self.voice_embedding.lock();
-        if voice_embedding.is_none() {
-            return Err(PipelineError::ProcessingError(
-                "Voice embedding not extracted. Call extract_voice_embedding first.".to_string()
-            ));
+        {
+            let voice_embedding = self.voice_embedding.lock();
+            if voice_embedding.is_none() {
+                return Err(PipelineError::ProcessingError(
+                    "Voice embedding not extracted. Call extract_voice_embedding first.".to_string()
+                ));
+            }
         }
 
         let total_segments = segments.len();
