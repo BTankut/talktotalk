@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "models": [
+    {
+      "id": "whisper-medium-int8",
+      "name": "Whisper Medium (INT8)",
+      "type": "whisper",
+      "description": "Speech-to-text model optimized for accuracy and speed",
+      "filename": "whisper-medium-int8.onnx",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+      "size": 1500000000,
+      "checksum": "",
+      "version": "1.0.0",
+      "required": true,
+      "supportedLanguages": ["auto", "en", "es", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko", "ar", "hi"]
+    },
+    {
+      "id": "nllb-200-distilled",
+      "name": "NLLB-200 Distilled",
+      "type": "nllb",
+      "description": "Multi-language translation model supporting 200+ languages",
+      "filename": "nllb-200-distilled-int8.onnx",
+      "url": "https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/model.onnx",
+      "size": 600000000,
+      "checksum": "",
+      "version": "1.0.0",
+      "required": true,
+      "supportedLanguages": ["en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "zh", "ja", "ko", "ar", "hi", "tr", "vi", "th", "id", "uk", "cs"]
+    },
+    {
+      "id": "xtts-v2",
+      "name": "XTTS v2",
+      "type": "xtts",
+      "description": "Voice cloning and text-to-speech model",
+      "filename": "xtts-v2-fp16.onnx",
+      "url": "https://huggingface.co/coqui/XTTS-v2/resolve/main/model.pth",
+      "size": 2000000000,
+      "checksum": "",
+      "version": "2.0.0",
+      "required": true,
+      "supportedLanguages": ["en", "es", "fr", "de", "it", "pt", "pl", "tr", "ru", "nl", "cs", "ar", "zh", "ja", "ko", "hu"]
+    },
+    {
+      "id": "wav2lip",
+      "name": "Wav2Lip",
+      "type": "wav2lip",
+      "description": "Lip synchronization model for video",
+      "filename": "wav2lip-fp16.onnx",
+      "url": "https://github.com/Rudrabha/Wav2Lip/raw/master/checkpoints/wav2lip.pth",
+      "size": 500000000,
+      "checksum": "",
+      "version": "1.0.0",
+      "required": true
+    }
+  ],
+  "totalSize": 4600000000,
+  "minimumDiskSpace": 10000000000,
+  "minimumMemory": 8192,
+  "recommendedMemory": 16384
+}

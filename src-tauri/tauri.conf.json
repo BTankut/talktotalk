@@ -19,12 +19,16 @@
         "minHeight": 768,
         "center": true,
         "decorations": true,
-        "resizable": true
+        "resizable": true,
+        "fullscreen": false,
+        "transparent": false,
+        "visible": true
       }
     ],
     "security": {
-      "csp": null
-    }
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:"
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
@@ -33,10 +37,45 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "category": "Utility",
+    "resources": [
+      "models.manifest.json"
+    ],
+    "category": "Video",
     "shortDescription": "Fully offline AI dubbing application",
-    "longDescription": "TalkToTalk is a desktop application that provides fully offline AI-powered video dubbing. It uses Whisper for speech-to-text, NLLB for translation, XTTS for voice cloning, and Wav2Lip for lip sync.",
-    "copyright": "© 2024 TalkToTalk Team"
+    "longDescription": "TalkToTalk is a desktop application that provides fully offline AI-powered video dubbing. It uses Whisper for speech-to-text, NLLB for translation, XTTS for voice cloning, and Wav2Lip for lip sync. All processing happens locally on your machine - no data is sent to any server.",
+    "copyright": "© 2024 TalkToTalk Team",
+    "externalBin": [],
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
+      "deb": {
+        "depends": ["ffmpeg"]
+      },
+      "rpm": {
+        "depends": ["ffmpeg"]
+      }
+    },
+    "macOS": {
+      "entitlements": null,
+      "exceptionDomain": "",
+      "frameworks": [],
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": null
+    },
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "",
+      "wix": {
+        "language": "en-US"
+      },
+      "nsis": {
+        "displayLanguageSelector": true,
+        "installMode": "currentUser",
+        "license": null
+      }
+    }
   },
   "plugins": {
     "opener": {},
