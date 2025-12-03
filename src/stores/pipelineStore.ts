@@ -1,9 +1,22 @@
 import { create } from 'zustand';
 import { createActor } from 'xstate';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { pipelineMachine, type PipelineContext } from '../machines/pipelineMachine';
 import type { PipelineStage, Segment } from '../types';
+
+// Helper to check if Tauri is available
+const isTauriAvailable = () => {
+  return typeof window !== 'undefined' && '__TAURI__' in window;
+};
+
+// Dynamic imports for Tauri APIs
+const getTauriApis = async () => {
+  if (!isTauriAvailable()) return null;
+  const [{ invoke }, { listen }] = await Promise.all([
+    import('@tauri-apps/api/core'),
+    import('@tauri-apps/api/event'),
+  ]);
+  return { invoke, listen };
+};
 
 interface PipelineState {
   // XState actor
@@ -14,7 +27,7 @@ interface PipelineState {
   context: PipelineContext;
 
   // Actions
-  initialize: () => void;
+  initialize: () => Promise<void>;
   startPipeline: (projectId: string) => Promise<void>;
   pausePipeline: () => Promise<void>;
   resumePipeline: () => Promise<void>;
@@ -38,7 +51,7 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     estimatedTimeRemaining: null,
   },
 
-  initialize: () => {
+  initialize: async () => {
     const { actor } = get();
 
     // Don't reinitialize if actor exists
@@ -61,49 +74,62 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     newActor.start();
     set({ actor: newActor });
 
-    // Listen for backend events
-    listen<{ progress: number; segment_index?: number }>('pipeline:progress', (event) => {
-      const { actor } = get();
-      actor?.send({
-        type: 'PROGRESS',
-        progress: event.payload.progress,
-        segmentIndex: event.payload.segment_index,
-      });
-    });
-
-    listen<{ error: string }>('pipeline:error', (event) => {
-      const { actor } = get();
-      actor?.send({
-        type: 'ERROR',
-        error: event.payload.error,
-      });
-    });
-
-    listen<{ stage: string; segments?: Segment[] }>('pipeline:stage_complete', (event) => {
-      const { actor } = get();
-      const segments = event.payload.segments || [];
-
-      switch (event.payload.stage) {
-        case 'extracting':
-          actor?.send({ type: 'EXTRACT_COMPLETE' });
-          break;
-        case 'transcribing':
-          actor?.send({ type: 'TRANSCRIBE_COMPLETE', segments });
-          break;
-        case 'translating':
-          actor?.send({ type: 'TRANSLATE_COMPLETE', segments });
-          break;
-        case 'cloning':
-          actor?.send({ type: 'CLONE_COMPLETE', segments });
-          break;
-        case 'syncing':
-          actor?.send({ type: 'SYNC_COMPLETE', segments });
-          break;
-        case 'compositing':
-          actor?.send({ type: 'COMPOSITE_COMPLETE' });
-          break;
+    // Setup backend event listeners only if Tauri is available
+    try {
+      const apis = await getTauriApis();
+      if (!apis) {
+        console.log('Tauri not available, skipping event listeners');
+        return;
       }
-    });
+
+      const { listen } = apis;
+
+      // Listen for backend events
+      listen<{ progress: number; segment_index?: number }>('pipeline:progress', (event) => {
+        const { actor } = get();
+        actor?.send({
+          type: 'PROGRESS',
+          progress: event.payload.progress,
+          segmentIndex: event.payload.segment_index,
+        });
+      });
+
+      listen<{ error: string }>('pipeline:error', (event) => {
+        const { actor } = get();
+        actor?.send({
+          type: 'ERROR',
+          error: event.payload.error,
+        });
+      });
+
+      listen<{ stage: string; segments?: Segment[] }>('pipeline:stage_complete', (event) => {
+        const { actor } = get();
+        const segments = event.payload.segments || [];
+
+        switch (event.payload.stage) {
+          case 'extracting':
+            actor?.send({ type: 'EXTRACT_COMPLETE' });
+            break;
+          case 'transcribing':
+            actor?.send({ type: 'TRANSCRIBE_COMPLETE', segments });
+            break;
+          case 'translating':
+            actor?.send({ type: 'TRANSLATE_COMPLETE', segments });
+            break;
+          case 'cloning':
+            actor?.send({ type: 'CLONE_COMPLETE', segments });
+            break;
+          case 'syncing':
+            actor?.send({ type: 'SYNC_COMPLETE', segments });
+            break;
+          case 'compositing':
+            actor?.send({ type: 'COMPOSITE_COMPLETE' });
+            break;
+        }
+      });
+    } catch (error) {
+      console.warn('Failed to setup Tauri event listeners:', error);
+    }
   },
 
   startPipeline: async (projectId: string) => {
@@ -111,8 +137,11 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     if (!actor) return;
 
     try {
-      // Start backend pipeline
-      await invoke('start_pipeline', { projectId });
+      const apis = await getTauriApis();
+      if (apis) {
+        // Start backend pipeline
+        await apis.invoke('start_pipeline', { projectId });
+      }
 
       // Send start event to state machine
       actor.send({ type: 'START', projectId });
@@ -126,7 +155,10 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     if (!actor || !context.projectId) return;
 
     try {
-      await invoke('pause_pipeline', { projectId: context.projectId });
+      const apis = await getTauriApis();
+      if (apis) {
+        await apis.invoke('pause_pipeline', { projectId: context.projectId });
+      }
       actor.send({ type: 'PAUSE' });
     } catch (error) {
       console.error('Failed to pause pipeline:', error);
@@ -138,7 +170,10 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     if (!actor || !context.projectId) return;
 
     try {
-      await invoke('resume_pipeline', { projectId: context.projectId });
+      const apis = await getTauriApis();
+      if (apis) {
+        await apis.invoke('resume_pipeline', { projectId: context.projectId });
+      }
       actor.send({ type: 'RESUME' });
     } catch (error) {
       console.error('Failed to resume pipeline:', error);
@@ -150,7 +185,10 @@ export const usePipelineStore = create<PipelineState>((set, get) => ({
     if (!actor || !context.projectId) return;
 
     try {
-      await invoke('cancel_pipeline', { projectId: context.projectId });
+      const apis = await getTauriApis();
+      if (apis) {
+        await apis.invoke('cancel_pipeline', { projectId: context.projectId });
+      }
       actor.send({ type: 'CANCEL' });
     } catch (error) {
       console.error('Failed to cancel pipeline:', error);

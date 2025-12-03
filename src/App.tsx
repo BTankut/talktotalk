@@ -59,7 +59,18 @@ function App() {
   };
 
   return (
-    <div className="h-screen flex overflow-hidden">
+    <div className="h-screen flex overflow-hidden bg-[var(--color-bg-primary)] relative">
+      {/* Atmospheric background mesh */}
+      <div className="fixed inset-0 pointer-events-none">
+        <div className="absolute top-0 left-1/4 w-[800px] h-[800px] bg-[var(--color-accent)] opacity-[0.02] blur-[150px] rounded-full" />
+        <div className="absolute bottom-0 right-1/4 w-[600px] h-[600px] bg-[var(--color-accent-muted)] opacity-[0.03] blur-[120px] rounded-full" />
+        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[1000px] h-[1000px] bg-gradient-radial from-[var(--color-accent)]/[0.02] to-transparent rounded-full" />
+      </div>
+
+      {/* Film grain overlay */}
+      <div className="film-grain" />
+
+      {/* Main layout */}
       <Sidebar currentPage={currentPage} onNavigate={handleNavigate} />
       <MainContent>{renderPage()}</MainContent>
       <ToastContainer />

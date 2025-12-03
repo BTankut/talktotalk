@@ -76,14 +76,5 @@
       }
     }
   },
-  "plugins": {
-    "opener": {},
-    "dialog": {
-      "all": true
-    },
-    "fs": {
-      "all": true,
-      "scope": ["$APPDATA/**", "$DOCUMENT/**", "$DOWNLOAD/**", "$HOME/**", "$RESOURCE/**", "$TEMP/**"]
-    }
-  }
+  "plugins": {}
 }
