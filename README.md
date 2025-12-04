@@ -7,14 +7,14 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev)
-[![Rust](https://img.shields.io/badge/Rust-1.75+-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.80+-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
 
 [Features](#features) | [Installation](#installation) | [Usage](#usage) | [Development](#development) | [Contributing](#contributing)
 
 ---
 
-<img src="docs/screenshot.png" alt="TalkToTalk Screenshot" width="800" />
+<img src="docs/screenshot.png" alt="TalkToTalk Screenshot" width="900" />
 
 *Transform videos into any language while preserving the original speaker's voice*
 
@@ -73,7 +73,7 @@ TalkToTalk is a desktop application that enables seamless video dubbing using st
 
 ### Download Release
 
-1. Visit the [Releases](https://github.com/talktotalk/talktotalk/releases) page
+1. Visit the [Releases](https://github.com/BTankut/talktotalk/releases) page
 2. Download the installer for your platform:
    - macOS: `TalkToTalk_x.x.x_universal.dmg`
    - Windows: `TalkToTalk_x.x.x_x64-setup.exe`
@@ -85,7 +85,7 @@ TalkToTalk is a desktop application that enables seamless video dubbing using st
 
 ```bash
 # Clone the repository
-git clone https://github.com/talktotalk/talktotalk.git
+git clone https://github.com/BTankut/talktotalk.git
 cd talktotalk
 
 # Install Node.js dependencies
@@ -221,7 +221,7 @@ CLI voice/engine controls:
 
 ## Contributing
 
-Contributions are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) before submitting a PR.
+Contributions are welcome!
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)
@@ -254,8 +254,8 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 <div align="center">
 
-**[Website](https://talktotalk.app)** | **[Documentation](https://docs.talktotalk.app)** | **[Discord](https://discord.gg/talktotalk)**
+**[GitHub](https://github.com/BTankut/talktotalk)** | **[Issues](https://github.com/BTankut/talktotalk/issues)**
 
-Made with love for content creators worldwide
+Made with ❤️ for content creators worldwide
 
 </div>
