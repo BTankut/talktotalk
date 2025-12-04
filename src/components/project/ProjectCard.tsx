@@ -13,6 +13,24 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   onClick,
   onDelete,
 }) => {
+  const formatSize = (bytes?: number | null) => {
+    if (!bytes || bytes <= 0) return null;
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let value = bytes;
+    let idx = 0;
+    while (value >= 1024 && idx < units.length - 1) {
+      value /= 1024;
+      idx++;
+    }
+    return `${value.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  };
+
+  const formatDateTime = (iso?: string | null) => {
+    if (!iso) return null;
+    const date = new Date(iso);
+    return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  };
+
   const statusConfig = {
     created: {
       color: 'text-[var(--color-text-muted)]',
@@ -157,12 +175,22 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
 
         {/* Footer */}
         <div className="flex items-center justify-between pt-3 border-t border-[var(--color-border)]">
-          <span className="text-xs text-[var(--color-text-muted)] font-mono flex items-center gap-1.5">
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-            </svg>
-            {new Date(project.createdAt).toLocaleDateString()}
-          </span>
+          <div className="text-xs text-[var(--color-text-muted)] font-mono flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              {formatDateTime(project.outputUpdatedAt) || new Date(project.createdAt).toLocaleDateString()}
+            </div>
+            {formatSize(project.outputFileSize) && (
+              <div className="flex items-center gap-1.5">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 7h16M4 12h16M4 17h16" />
+                </svg>
+                {formatSize(project.outputFileSize)}
+              </div>
+            )}
+          </div>
           <button
             onClick={(e) => {
               e.stopPropagation();

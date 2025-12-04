@@ -318,7 +318,7 @@ async fn run_pipeline(
             &translated_segments,
             &project.target_language,
             false, // prefer_offline_tts
-            VoiceProfile::Female,
+            VoiceProfile::Male, // default to male voice until UI toggle exists
             Some(|p| callback_clone(p)),
         )
         .await
@@ -376,7 +376,8 @@ async fn run_pipeline(
 
     // Compose final video with dubbed audio
     let compositor = VideoCompositor::new(project_dir.join("output"));
-    let export_path = project_dir.join("output").join("final.mp4");
+    let base_name = sanitize_filename(&project.name);
+    let export_path = project_dir.join("output").join(format!("{}.mp4", base_name));
     let export_config = ExportConfig::default();
 
     let _final_output = compositor.composite(
@@ -386,6 +387,10 @@ async fn run_pipeline(
         &export_config,
         Some(|p| callback_clone(p)),
     ).await.map_err(|e| e.to_string())?;
+
+    // Legacy final.mp4 copy for compatibility
+    let legacy_path = project_dir.join("output").join("final.mp4");
+    let _ = std::fs::copy(&export_path, &legacy_path);
     
     let _ = app_handle.emit(
         "pipeline:stage_complete",
@@ -399,6 +404,22 @@ async fn run_pipeline(
     database::projects::update_progress(&project_id, project.total_duration).map_err(|e| e.to_string())?;
 
     Ok(())
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let mut sanitized = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            sanitized.push(ch);
+        } else if ch.is_whitespace() {
+            sanitized.push('_');
+        }
+    }
+    if sanitized.is_empty() {
+        "dubbed".to_string()
+    } else {
+        sanitized
+    }
 }
 
 #[tauri::command]

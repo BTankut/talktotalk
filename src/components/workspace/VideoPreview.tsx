@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { readBinaryFile } from '@tauri-apps/api/fs';
 import { Button } from '../ui/Button';
 
 interface VideoPreviewProps {
@@ -22,6 +23,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [src, setSrc] = useState<string>('');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!videoPath) {
@@ -30,15 +32,42 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       return;
     }
 
-    const resolved = resolveVideoSrc(videoPath);
-    setSrc(resolved);
+    resolveAndSetSource(videoPath).catch((err) => {
+      console.error('Failed to resolve video source', err);
+      setLoadError(String(err));
+    });
+  }, [videoPath]);
+
+  const resolveAndSetSource = async (path: string) => {
+    // Cleanup previous blob URL
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+
     setLoadError(null);
 
-    // Force reload when source changes
-    if (videoRef.current) {
-      videoRef.current.load();
+    // 1) Try convertFileSrc directly
+    const candidate = resolveVideoSrc(path);
+    if (candidate) {
+      setSrc(candidate);
+      if (videoRef.current) videoRef.current.load();
+      return;
     }
-  }, [videoPath]);
+
+    // 2) Fallback: read file as blob via fs plugin
+    try {
+      const data = await readBinaryFile(path);
+      const blob = new Blob([new Uint8Array(data)], { type: 'video/mp4' });
+      const url = URL.createObjectURL(blob);
+      blobUrlRef.current = url;
+      setSrc(url);
+      if (videoRef.current) videoRef.current.load();
+    } catch (e) {
+      setLoadError(`Unable to load video file. ${e}`);
+      setSrc('');
+    }
+  };
 
   useEffect(() => {
     if (videoRef.current && Math.abs(videoRef.current.currentTime - currentTime) > 0.5) {

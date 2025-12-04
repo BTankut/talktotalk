@@ -13,6 +13,12 @@ pub struct ProjectResponse {
     pub source_video_path: String,
     #[serde(rename = "outputVideoPath")]
     pub output_video_path: Option<String>,
+    #[serde(rename = "outputFileName")]
+    pub output_file_name: Option<String>,
+    #[serde(rename = "outputFileSize")]
+    pub output_file_size: Option<u64>,
+    #[serde(rename = "outputUpdatedAt")]
+    pub output_updated_at: Option<String>,
     #[serde(rename = "sourceLanguage")]
     pub source_language: String,
     #[serde(rename = "targetLanguage")]
@@ -35,6 +41,9 @@ impl From<Project> for ProjectResponse {
             name: p.name,
             source_video_path: p.source_video_path,
             output_video_path: None,
+            output_file_name: None,
+            output_file_size: None,
+            output_updated_at: None,
             source_language: p.source_language,
             target_language: p.target_language,
             status: p.status.to_string(),
@@ -249,16 +258,77 @@ pub async fn select_output_path(_default_name: String) -> Result<Option<String>,
 fn attach_paths(app_handle: &tauri::AppHandle, project: Project) -> ProjectResponse {
     let mut resp = ProjectResponse::from(project);
 
-    if let Ok(app_data_dir) = app_handle.path().app_data_dir() {
-        let output = app_data_dir
-            .join("projects")
-            .join(&resp.id)
-            .join("output")
-            .join("final.mp4");
-        if output.exists() {
-            resp.output_video_path = Some(output.to_string_lossy().to_string());
-        }
+    if let Some(meta) = find_output_file(app_handle, &resp.id, &resp.name) {
+        resp.output_video_path = Some(meta.path);
+        resp.output_file_name = Some(meta.file_name);
+        resp.output_file_size = Some(meta.size);
+        resp.output_updated_at = Some(meta.modified);
     }
 
     resp
+}
+
+struct OutputMeta {
+    path: String,
+    file_name: String,
+    size: u64,
+    modified: String,
+}
+
+fn find_output_file(app_handle: &tauri::AppHandle, project_id: &str, project_name: &str) -> Option<OutputMeta> {
+    let candidates = build_output_candidates(app_handle, project_id, project_name);
+
+    for path in candidates {
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.is_file() {
+                let modified = meta.modified().ok().map(|t| {
+                    let dt: chrono::DateTime<chrono::Utc> = t.into();
+                    dt.to_rfc3339()
+                });
+                return Some(OutputMeta {
+                    path: path.to_string_lossy().to_string(),
+                    file_name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                    size: meta.len(),
+                    modified: modified.unwrap_or_else(|| chrono::Utc::now().to_rfc3339()),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn build_output_candidates(app_handle: &tauri::AppHandle, project_id: &str, project_name: &str) -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+
+    // Tauri app data dir (GUI pipeline)
+    if let Ok(app_data_dir) = app_handle.path().app_data_dir() {
+        let base = app_data_dir.join("projects").join(project_id).join("output");
+        candidates.push(base.join("final.mp4"));
+        candidates.push(base.join(format!("{}.mp4", sanitize_filename(project_name))));
+    }
+
+    // CLI/data dir fallback
+    if let Some(local_dir) = dirs::data_local_dir() {
+        let base = local_dir.join("talktotalk").join("data").join(project_id).join("output");
+        candidates.push(base.join("final.mp4"));
+        candidates.push(base.join(format!("{}.mp4", sanitize_filename(project_name))));
+    }
+
+    candidates
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let mut sanitized = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            sanitized.push(ch);
+        } else if ch.is_whitespace() {
+            sanitized.push('_');
+        }
+    }
+    if sanitized.is_empty() {
+        "dubbed".to_string()
+    } else {
+        sanitized
+    }
 }

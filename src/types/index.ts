@@ -11,6 +11,9 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   outputVideoPath?: string | null;
+  outputFileName?: string | null;
+  outputFileSize?: number | null;
+  outputUpdatedAt?: string | null;
 }
 
 export type ProjectStatus = 'created' | 'processing' | 'paused' | 'completed' | 'error';
