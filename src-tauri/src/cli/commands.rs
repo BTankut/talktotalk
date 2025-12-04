@@ -933,7 +933,8 @@ async fn composite_stage(
     output.header("Compositing");
 
     let compositor = VideoCompositor::new(paths.output_dir.clone());
-    let final_path = paths.output_dir.join("final.mp4");
+    let base_name = sanitize_filename(&project.name);
+    let final_path = paths.output_dir.join(format!("{}.mp4", base_name));
     let config = ExportConfig {
         include_original_audio: false,
         ..Default::default()
@@ -950,8 +951,30 @@ async fn composite_stage(
         .await
         .context("Failed to compose final video")?;
 
+    // Legacy copy
+    let legacy = paths.output_dir.join("final.mp4");
+    if merged != legacy {
+        let _ = std::fs::copy(&merged, &legacy);
+    }
+
     output.success(&format!("Video ready at {}", merged.display()));
     Ok(merged)
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let mut sanitized = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            sanitized.push(ch);
+        } else if ch.is_whitespace() {
+            sanitized.push('_');
+        }
+    }
+    if sanitized.is_empty() {
+        "dubbed".to_string()
+    } else {
+        sanitized
+    }
 }
 
 fn load_cloned_segments_from_db(project_id: &str) -> Result<Vec<ClonedAudioSegment>> {
