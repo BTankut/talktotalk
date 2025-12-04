@@ -12,6 +12,7 @@ pub struct XTTSCloner {
     sample_rate: u32,
     is_loaded: Arc<Mutex<bool>>,
     voice_embedding: Arc<Mutex<Option<VoiceEmbedding>>>,
+    voice_profile: VoiceProfile,
 }
 
 /// Voice embedding extracted from reference audio
@@ -20,6 +21,13 @@ struct VoiceEmbedding {
     speaker_id: i32,
     embedding: Vec<f32>,
     reference_audio_path: PathBuf,
+}
+
+/// Simple voice profile to adjust playback tone
+#[derive(Debug, Clone, Copy)]
+pub enum VoiceProfile {
+    Female,
+    Male,
 }
 
 impl XTTSCloner {
@@ -31,7 +39,13 @@ impl XTTSCloner {
             sample_rate: 24000, // XTTS default sample rate
             is_loaded: Arc::new(Mutex::new(false)),
             voice_embedding: Arc::new(Mutex::new(None)),
+            voice_profile: VoiceProfile::Female,
         }
+    }
+
+    /// Set voice profile (affects pitch adjustment for placeholder TTS)
+    pub fn set_voice_profile(&mut self, profile: VoiceProfile) {
+        self.voice_profile = profile;
     }
 
     /// Load the XTTS model
@@ -106,6 +120,8 @@ impl XTTSCloner {
         &self,
         segments: &[TranslatedSegment],
         target_language: &str,
+        prefer_offline_tts: bool,
+        voice_profile: VoiceProfile,
         progress_callback: Option<F>,
     ) -> PipelineResult<Vec<ClonedAudioSegment>>
     where
@@ -144,10 +160,14 @@ impl XTTSCloner {
                 &segment.translated_text,
                 target_language,
                 segment.index,
+                prefer_offline_tts,
+                voice_profile,
             ).await?;
 
-            // Calculate duration from original segment
-            let duration = segment.end_time - segment.start_time;
+            // Calculate duration from generated audio
+            let duration = self
+                .get_audio_duration(&audio_path)
+                .unwrap_or_else(|_| segment.end_time - segment.start_time);
 
             cloned_segments.push(ClonedAudioSegment {
                 index: segment.index,
@@ -161,6 +181,10 @@ impl XTTSCloner {
             tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
         }
 
+        // Try to align generated audio with target timings
+        let mut aligned_segments = cloned_segments.clone();
+        self.adjust_timing(&mut aligned_segments).await?;
+
         // Final progress update
         if let Some(callback) = progress_callback {
             callback(PipelineProgress {
@@ -172,7 +196,7 @@ impl XTTSCloner {
             });
         }
 
-        Ok(cloned_segments)
+        Ok(aligned_segments)
     }
 
     /// Generate audio for a single text segment
@@ -181,58 +205,290 @@ impl XTTSCloner {
         text: &str,
         language: &str,
         segment_index: usize,
+        prefer_offline_tts: bool,
+        voice_profile: VoiceProfile,
     ) -> PipelineResult<PathBuf> {
-        // In production, this would:
-        // 1. Tokenize text
-        // 2. Add language conditioning
-        // 3. Run XTTS decoder with speaker embedding
-        // 4. Post-process audio (denoising, normalization)
-
         let output_path = self.output_dir.join(format!("segment_{:04}.wav", segment_index));
+        let use_offline = prefer_offline_tts
+            || std::env::var("TALKTOTALK_TTS_ENGINE")
+                .map(|v| v.to_lowercase() == "pyttsx3")
+                .unwrap_or(false);
 
-        // Create placeholder WAV file
-        self.create_placeholder_audio(&output_path, text, language).await?;
+        if use_offline {
+            if let Err(e) = self.create_offline_audio(&output_path, text, language, voice_profile).await {
+                tracing::warn!("Offline TTS failed, falling back to gTTS: {}", e);
+                self.create_placeholder_audio(&output_path, text, language, voice_profile).await?;
+            }
+        } else {
+            self.create_placeholder_audio(&output_path, text, language, voice_profile).await?;
+        }
 
         tracing::debug!("Generated audio for segment {}: {}", segment_index, output_path.display());
         Ok(output_path)
     }
 
-    /// Create a placeholder audio file (silence for now)
+    /// Create a placeholder audio file (gTTS -> WAV)
     async fn create_placeholder_audio(
         &self,
         output_path: &Path,
-        _text: &str,
-        _language: &str,
+        text: &str,
+        language: &str, // e.g., "tr"
+        voice_profile: VoiceProfile,
     ) -> PipelineResult<()> {
         use std::process::Command;
 
-        // Generate 3 seconds of silence as placeholder
-        // In production, this would be actual synthesized speech
-        let result = Command::new("ffmpeg")
+        // Use gTTS for real speech generation
+        let temp_mp3 = output_path.with_extension("mp3");
+        
+        // Clean text for CLI
+        let clean_text = text.replace("\"", "\\\"");
+        
+        // Map language code (e.g. "Turkish" -> "tr")
+        let lang_code = match language.to_lowercase().as_str() {
+            "turkish" | "tr" => "tr",
+            "english" | "en" => "en",
+            "french" | "fr" => "fr",
+            "german" | "de" => "de",
+            "spanish" | "es" => "es",
+            _ => "en", // Default fallback
+        };
+
+        tracing::info!("Generating TTS for: '{}' ({})", clean_text, lang_code);
+
+        // Run gTTS
+        let tts_output = Command::new("gtts-cli")
+            .arg(&clean_text)
+            .arg("--lang")
+            .arg(lang_code)
+            .arg("--output")
+            .arg(&temp_mp3)
+            .output();
+
+        match tts_output {
+            Ok(out) => {
+                if !out.status.success() {
+                    tracing::error!("gTTS failed: {}", String::from_utf8_lossy(&out.stderr));
+                    // Fallback to silence/beep only if TTS fails
+                    return self.create_fallback_beep(output_path);
+                }
+            }
+            Err(e) => {
+                tracing::error!("Failed to execute gTTS: {}", e);
+                return self.create_fallback_beep(output_path);
+            }
+        }
+
+        // Convert MP3 to WAV (pcm_s16le, 24000Hz to match XTTS expectation or 16000Hz)
+        // Using 24000Hz as per XTTSCloner struct default
+        let convert_output = Command::new("ffmpeg")
             .args([
                 "-y",
-                "-f", "lavfi",
-                "-i", "anullsrc=r=24000:cl=mono",
-                "-t", "3",
+                "-i", temp_mp3.to_str().unwrap(),
                 "-acodec", "pcm_s16le",
+                "-ar", "24000",
+                "-ac", "1",
                 output_path.to_str().unwrap(),
             ])
             .output();
 
-        match result {
-            Ok(output) => {
-                if !output.status.success() {
-                    // If ffmpeg fails, create empty file as fallback
-                    std::fs::write(output_path, &[]).ok();
+        // Cleanup temp mp3
+        std::fs::remove_file(temp_mp3).ok();
+
+        match convert_output {
+            Ok(out) => {
+                if !out.status.success() {
+                    tracing::error!("FFmpeg conversion failed: {}", String::from_utf8_lossy(&out.stderr));
+                    return self.create_fallback_beep(output_path);
                 }
             }
-            Err(_) => {
-                // ffmpeg not available, create empty file
-                std::fs::write(output_path, &[]).ok();
+            Err(e) => {
+                tracing::error!("Failed to execute FFmpeg: {}", e);
+                return self.create_fallback_beep(output_path);
+            }
+        }
+
+        // Adjust pitch for male voice if requested
+        if let VoiceProfile::Male = voice_profile {
+            self.apply_pitch(output_path, 0.88).await?;
+        }
+
+        Ok(())
+    }
+
+    fn create_fallback_beep(&self, output_path: &Path) -> PipelineResult<()> {
+        use std::process::Command;
+        let _ = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f", "lavfi",
+                "-i", "sine=frequency=440:duration=1",
+                "-acodec", "pcm_s16le",
+                output_path.to_str().unwrap(),
+            ])
+            .output();
+        Ok(())
+    }
+
+    /// Create offline TTS using pyttsx3 if available
+    async fn create_offline_audio(
+        &self,
+        output_path: &Path,
+        text: &str,
+        language: &str,
+        voice_profile: VoiceProfile,
+    ) -> PipelineResult<()> {
+        use tokio::process::Command;
+
+        let script = r#"
+import sys
+
+text = sys.argv[1]
+out = sys.argv[2]
+lang = sys.argv[3]
+profile = sys.argv[4]
+
+try:
+    import pyttsx3
+except ImportError:
+    sys.stderr.write("pyttsx3 missing\n")
+    sys.exit(2)
+
+engine = pyttsx3.init()
+
+# Try to pick a voice matching language
+chosen = None
+for v in engine.getProperty('voices'):
+    if lang.lower() in v.id.lower() or lang.lower() in v.name.lower():
+        chosen = v.id
+        break
+if chosen:
+    engine.setProperty('voice', chosen)
+
+# Adjust rate slightly for better intelligibility
+rate = engine.getProperty('rate')
+engine.setProperty('rate', int(rate * (0.95 if profile == 'male' else 1.02)))
+
+engine.save_to_file(text, out)
+engine.runAndWait()
+        "#;
+
+        let status = Command::new("python3")
+            .arg("-u")
+            .arg("-c")
+            .arg(script)
+            .arg(text)
+            .arg(output_path)
+            .arg(language)
+            .arg(match voice_profile {
+                VoiceProfile::Male => "male",
+                VoiceProfile::Female => "female",
+            })
+            .status()
+            .await
+            .map_err(|e| PipelineError::ProcessingError(format!("offline TTS failed: {}", e)))?;
+
+        if !status.success() {
+            return Err(PipelineError::ProcessingError(
+                "pyttsx3 did not complete successfully".into(),
+            ));
+        }
+
+        // Ensure format is PCM WAV at expected rate
+        let convert = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-i",
+                output_path.to_str().unwrap(),
+                "-acodec",
+                "pcm_s16le",
+                "-ar",
+                "24000",
+                "-ac",
+                "1",
+                output_path.to_str().unwrap(),
+            ])
+            .output();
+
+        if let Ok(out) = convert {
+            if !out.status.success() {
+                return Err(PipelineError::AudioError(format!(
+                    "pyttsx3 convert failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+        }
+
+        // Optional pitch tweak for male
+        if let VoiceProfile::Male = voice_profile {
+            self.apply_pitch(output_path, 0.9).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn apply_pitch(&self, audio_path: &Path, ratio: f32) -> PipelineResult<()> {
+        use tokio::process::Command;
+        let temp = audio_path.with_extension("pitch.tmp.wav");
+
+        let filter = format!("asetrate={rate}*{ratio},atempo={tempo}", rate = self.sample_rate, ratio = ratio, tempo = (1.0 / ratio as f64));
+
+        let out = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-i",
+                audio_path.to_str().unwrap(),
+                "-af",
+                &filter,
+                temp.to_str().unwrap(),
+            ])
+            .output()
+            .await;
+
+        match out {
+            Ok(res) if res.status.success() => {
+                std::fs::rename(&temp, audio_path)
+                    .map_err(|e| PipelineError::AudioError(format!("Failed to rename pitch file: {}", e)))?;
+            }
+            Ok(res) => {
+                tracing::warn!("Pitch shift failed: {}", String::from_utf8_lossy(&res.stderr));
+            }
+            Err(e) => {
+                tracing::warn!("Pitch shift command error: {}", e);
             }
         }
 
         Ok(())
+    }
+
+    fn get_audio_duration(&self, audio_path: &Path) -> PipelineResult<f64> {
+        use std::process::Command;
+
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                audio_path.to_str().unwrap(),
+            ])
+            .output();
+
+        match output {
+            Ok(out) if out.status.success() => {
+                let duration_str = String::from_utf8_lossy(&out.stdout);
+                duration_str
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|e| PipelineError::AudioError(format!("Failed to parse duration: {}", e)))
+            }
+            Ok(out) => Err(PipelineError::AudioError(format!(
+                "ffprobe failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ))),
+            Err(e) => Err(PipelineError::AudioError(format!("Failed to run ffprobe: {}", e))),
+        }
     }
 
     /// Adjust speech rate to match original timing

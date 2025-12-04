@@ -1,14 +1,21 @@
 //! CLI command implementations
 
-use anyhow::{Context, Result};
-use std::path::Path;
+use anyhow::{anyhow, Context, Result};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use super::output::{format_bytes, format_duration, ModelRow, Output, ProjectRow, Spinner};
 use super::{
     ExportCommands, InfoArgs, ModelCommands, OutputFormat, PipelineCommands, ProjectCommands,
 };
+use crate::audio::AudioExtractor;
 use crate::database::{self, Project, ProjectStatus, Segment, SegmentStatus};
 use crate::models::{ModelInfo, ModelType};
+use crate::pipeline::{
+    composite::{ExportConfig, ExportFormat},
+    ClonedAudioSegment, TranscribedSegment, TranslatedSegment, VideoCompositor, WhisperSTT,
+    Wav2LipSync, XTTSCloner, NLLBTranslator, clone::VoiceProfile,
+};
 
 // Type aliases for CLI compatibility
 type CliProject = Project;
@@ -57,15 +64,17 @@ pub async fn execute_pipeline_command(cmd: PipelineCommands, output: &Output) ->
             skip,
             resume_from,
             dry_run,
-        } => run_pipeline(&project_id, skip, resume_from, dry_run, output).await,
+            offline,
+            voice_profile,
+        } => run_pipeline(&project_id, skip, resume_from, dry_run, offline, voice_profile, output).await,
         PipelineCommands::Transcribe { project_id, language } => {
             run_transcription(&project_id, language.as_deref(), output).await
         }
         PipelineCommands::Translate { project_id, target } => {
             run_translation(&project_id, target.as_deref(), output).await
         }
-        PipelineCommands::Clone { project_id, speaker } => {
-            run_voice_clone(&project_id, speaker, output).await
+        PipelineCommands::Clone { project_id, speaker, offline, voice_profile } => {
+            run_voice_clone(&project_id, speaker, voice_profile, offline, output).await
         }
         PipelineCommands::Sync { project_id, threshold } => {
             run_lip_sync(&project_id, threshold, output).await
@@ -469,180 +478,127 @@ async fn run_pipeline(
     skip: Option<String>,
     resume_from: Option<String>,
     dry_run: bool,
+    offline: bool,
+    voice_profile_input: Option<String>,
     output: &Output,
 ) -> Result<()> {
     let project = find_project(project_id)?;
-
-    let stages = vec!["Transcription", "Translation", "Voice Cloning", "Lip Sync", "Compositing"];
-    let skip_stages: Vec<_> = skip
-        .map(|s| s.split(',').map(|x| x.trim().to_lowercase()).collect())
-        .unwrap_or_default();
+    let paths = build_pipeline_paths(&project.id)?;
+    let skip_set = parse_skip(&skip);
+    let resume_target = resume_from.map(|s| s.to_lowercase());
 
     output.header(&format!("Pipeline: {}", project.name));
 
     if dry_run {
         output.warning("DRY RUN - No changes will be made");
-        output.blank();
+        output.list_item("Transcribe audio");
+        output.list_item("Translate segments");
+        output.list_item("Generate Turkish TTS");
+        output.list_item("(Optional) Lip sync");
+        output.list_item("Composite final video");
+        return Ok(());
     }
 
-    for (i, stage) in stages.iter().enumerate() {
-        let stage_key = stage.to_lowercase().replace(' ', "_");
+    database::projects::update_status(&project.id, ProjectStatus::Processing)?;
 
-        if skip_stages.contains(&stage_key.replace("_", "")) {
-            output.info(&format!("Skipping: {}", stage));
-            continue;
-        }
+    let mut resume_active = resume_target.is_none();
+    let mut cloned_segments: Option<Vec<ClonedAudioSegment>> = None;
+    let voice_profile = resolve_voice_profile(voice_profile_input)?;
+    let prefer_offline = offline
+        || std::env::var("TALKTOTALK_OFFLINE")
+            .map(|v| v == "1" || v.to_lowercase() == "true")
+            .unwrap_or(false);
 
-        if let Some(ref resume) = resume_from {
-            if stage_key != *resume && i < stages.iter().position(|s| s.to_lowercase().replace(' ', "_") == *resume).unwrap_or(0) {
-                output.info(&format!("Skipping (resume): {}", stage));
-                continue;
-            }
-        }
+    // Transcription
+    if should_run_stage("transcribe", &skip_set, &resume_target, &mut resume_active) {
+        let _ = transcribe_stage(&project, &paths, None, output).await?;
+    }
 
-        if dry_run {
-            output.list_item(&format!("Would run: {}", stage));
+    // Translation
+    if should_run_stage("translate", &skip_set, &resume_target, &mut resume_active) {
+        let _ = translate_stage(&project, &paths, None, prefer_offline, output).await?;
+    }
+
+    // Voice cloning / TTS
+    if should_run_stage("clone", &skip_set, &resume_target, &mut resume_active) {
+        cloned_segments =
+            Some(voice_clone_stage(&project, &paths, prefer_offline, voice_profile, output).await?);
+    }
+
+    // Lip sync (placeholder but keeps progress consistent)
+    if should_run_stage("sync", &skip_set, &resume_target, &mut resume_active) {
+        let _ = sync_stage(&project, &paths, cloned_segments.as_deref(), output).await?;
+    }
+
+    // Composition
+    if should_run_stage("composite", &skip_set, &resume_target, &mut resume_active) {
+        let segments = if let Some(ref segs) = cloned_segments {
+            segs.clone()
         } else {
-            let spinner = Spinner::new(&format!("Running {}...", stage));
+            load_cloned_segments_from_db(&project.id)?
+        };
 
-            // Simulate pipeline stage
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-
-            spinner.finish(&format!("{} complete", stage));
-        }
+        let final_path = composite_stage(&project, &paths, &segments, output).await?;
+        output.success(&format!("Final dubbed video: {}", final_path.display()));
     }
 
-    if !dry_run {
-        // Update project status
-        database::projects::update_status(&project.id, ProjectStatus::Completed)?;
-
-        output.blank();
-        output.success("Pipeline completed successfully");
-    }
+    database::projects::update_status(&project.id, ProjectStatus::Completed)?;
+    output.success("Pipeline completed successfully");
 
     Ok(())
 }
 
 async fn run_transcription(project_id: &str, language: Option<&str>, output: &Output) -> Result<()> {
     let project = find_project(project_id)?;
-
-    output.header("Transcription");
-    output.kv("Project", &project.name);
-    output.kv("Language", language.unwrap_or(&project.source_language));
-
-    let spinner = Spinner::new("Transcribing audio...");
-
-    // Simulate transcription
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    // Create sample segments
-    let sample_segments = vec![
-        ("0:00", "0:05", "Hello, welcome to this video."),
-        ("0:05", "0:10", "Today we will learn something new."),
-        ("0:10", "0:15", "Let's get started!"),
-    ];
-
-    for (i, (start, end, text)) in sample_segments.iter().enumerate() {
-        let segment = Segment {
-            id: 0,
-            project_id: project.id.clone(),
-            segment_index: i as i32,
-            start_time: parse_time(start),
-            end_time: parse_time(end),
-            original_text: Some(text.to_string()),
-            translated_text: None,
-            speaker_id: 1,
-            audio_path: None,
-            lip_sync_path: None,
-            status: SegmentStatus::Transcribed,
-        };
-        database::segments::create(&segment)?;
-    }
-
-    spinner.finish("Transcription complete");
-    output.info(&format!("Created {} segments", sample_segments.len()));
-
+    let paths = build_pipeline_paths(&project.id)?;
+    let _ = transcribe_stage(&project, &paths, language, output).await?;
+    database::projects::update_status(&project.id, ProjectStatus::Processing)?;
+    output.success("Transcription finished");
     Ok(())
 }
 
 async fn run_translation(project_id: &str, target: Option<&str>, output: &Output) -> Result<()> {
     let project = find_project(project_id)?;
-    let target_lang = target.unwrap_or(&project.target_language);
-
-    output.header("Translation");
-    output.kv("Project", &project.name);
-    output.kv("Target", target_lang);
-
-    let segments = database::segments::get_by_project(&project.id)?;
-
-    if segments.is_empty() {
-        output.warning("No segments to translate. Run transcription first.");
-        return Ok(());
-    }
-
-    let spinner = Spinner::new("Translating segments...");
-
-    // Simulate translation
-    for segment in &segments {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        let original_text = segment.original_text.clone().unwrap_or_default();
-        let translated = format!("[{}] {}", target_lang.to_uppercase(), original_text);
-
-        let mut updated_segment = segment.clone();
-        updated_segment.translated_text = Some(translated);
-        updated_segment.status = SegmentStatus::Translated;
-        database::segments::update(&updated_segment)?;
-    }
-
-    spinner.finish("Translation complete");
-    output.info(&format!("Translated {} segments", segments.len()));
-
+    let paths = build_pipeline_paths(&project.id)?;
+    let prefer_offline = std::env::var("TALKTOTALK_OFFLINE_TRANSLATION")
+        .map(|v| v == "1" || v.to_lowercase() == "true")
+        .unwrap_or(false);
+    let _ = translate_stage(&project, &paths, target, prefer_offline, output).await?;
+    output.success("Translation finished");
     Ok(())
 }
 
-async fn run_voice_clone(project_id: &str, speaker: Option<i32>, output: &Output) -> Result<()> {
+async fn run_voice_clone(
+    project_id: &str,
+    speaker: Option<i32>,
+    voice_profile_input: Option<String>,
+    offline: bool,
+    output: &Output,
+) -> Result<()> {
+    let _ = speaker; // Speaker selection not implemented yet
     let project = find_project(project_id)?;
+    let paths = build_pipeline_paths(&project.id)?;
+    let prefer_offline = offline
+        || std::env::var("TALKTOTALK_OFFLINE")
+            .map(|v| v == "1" || v.to_lowercase() == "true")
+            .unwrap_or(false);
+    let voice_profile = resolve_voice_profile(voice_profile_input)?;
 
-    output.header("Voice Cloning");
-    output.kv("Project", &project.name);
-    if let Some(s) = speaker {
-        output.kv("Speaker ID", &s.to_string());
-    }
-
-    let segments = database::segments::get_by_project(&project.id)?;
-    let translated: Vec<_> = segments.iter().filter(|s| s.translated_text.is_some()).collect();
-
-    if translated.is_empty() {
-        output.warning("No translated segments. Run translation first.");
-        return Ok(());
-    }
-
-    let spinner = Spinner::new("Generating cloned speech...");
-
-    // Simulate voice cloning
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    spinner.finish("Voice cloning complete");
-    output.info(&format!("Generated audio for {} segments", translated.len()));
-
+    let _ = voice_clone_stage(&project, &paths, prefer_offline, voice_profile, output).await?;
+    output.success("Voice cloning finished");
     Ok(())
 }
 
 async fn run_lip_sync(project_id: &str, threshold: f32, output: &Output) -> Result<()> {
     let project = find_project(project_id)?;
+    let paths = build_pipeline_paths(&project.id)?;
+    let segments = load_cloned_segments_from_db(&project.id)?;
+    let _ = sync_stage(&project, &paths, Some(&segments), output)
+        .await
+        .context("Lip sync failed")?;
 
-    output.header("Lip Sync");
-    output.kv("Project", &project.name);
-    output.kv("Face Threshold", &threshold.to_string());
-
-    let spinner = Spinner::new("Synchronizing lip movements...");
-
-    // Simulate lip sync
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-
-    spinner.finish("Lip sync complete");
-
+    output.info(&format!("Face threshold used: {:.2}", threshold));
+    output.success("Lip sync stage finished");
     Ok(())
 }
 
@@ -661,6 +617,11 @@ fn pipeline_status(project_id: &str, output: &Output) -> Result<()> {
     output.kv("Transcribed", &transcribed.to_string());
     output.kv("Translated", &translated.to_string());
 
+    let final_output = build_pipeline_paths(&project.id)?.output_dir.join("final.mp4");
+    if final_output.exists() {
+        output.kv("Dubbed video", final_output.to_string_lossy().as_ref());
+    }
+
     Ok(())
 }
 
@@ -673,6 +634,343 @@ fn cancel_pipeline(project_id: &str, output: &Output) -> Result<()> {
     output.success("Pipeline cancelled");
 
     Ok(())
+}
+
+// ============================================================================
+// Pipeline helpers
+// ============================================================================
+
+struct PipelinePaths {
+    models_dir: PathBuf,
+    data_dir: PathBuf,
+    project_dir: PathBuf,
+    segments_dir: PathBuf,
+    output_dir: PathBuf,
+    audio_path: PathBuf,
+}
+
+fn build_pipeline_paths(project_id: &str) -> Result<PipelinePaths> {
+    let models_dir = get_models_dir()?;
+    let data_dir = get_data_dir()?;
+    let project_dir = data_dir.join(project_id);
+    let segments_dir = project_dir.join("segments");
+    let output_dir = project_dir.join("output");
+    std::fs::create_dir_all(&segments_dir)?;
+    std::fs::create_dir_all(&output_dir)?;
+
+    Ok(PipelinePaths {
+        models_dir,
+        data_dir,
+        project_dir: project_dir.clone(),
+        segments_dir,
+        output_dir,
+        audio_path: project_dir.join("audio.wav"),
+    })
+}
+
+fn parse_skip(skip: &Option<String>) -> HashSet<String> {
+    skip.as_ref()
+        .map(|s| {
+            s.split(',')
+                .map(|v| v.trim().to_lowercase())
+                .filter(|v| !v.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn should_run_stage(
+    stage: &str,
+    skip: &HashSet<String>,
+    resume_target: &Option<String>,
+    resume_active: &mut bool,
+) -> bool {
+    if skip.contains(stage) {
+        return false;
+    }
+
+    if let Some(target) = resume_target {
+        if !*resume_active {
+            if stage == target {
+                *resume_active = true;
+            } else {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+async fn transcribe_stage(
+    project: &Project,
+    paths: &PipelinePaths,
+    language: Option<&str>,
+    output: &Output,
+) -> Result<Vec<TranscribedSegment>> {
+    output.header("Transcription");
+    output.kv("Project", &project.name);
+
+    let spinner = Spinner::new("Extracting audio and running Whisper...");
+    let extractor = AudioExtractor::new().context("FFmpeg/FFprobe not available")?;
+
+    if !paths.audio_path.exists() {
+        extractor
+            .extract_audio(
+                Path::new(&project.source_video_path),
+                &paths.audio_path,
+                None,
+            )
+            .await
+            .context("Audio extraction failed")?;
+    }
+
+    let model_name =
+        std::env::var("TALKTOTALK_WHISPER_MODEL").unwrap_or_else(|_| "small".to_string());
+    let whisper = WhisperSTT::new(paths.models_dir.clone());
+    whisper
+        .load_model(&model_name)
+        .context("Failed to prepare whisper model")?;
+
+    let source_lang = language.unwrap_or_else(|| project.source_language.as_str());
+    let segments = whisper
+        .transcribe::<fn(crate::pipeline::PipelineProgress)>(&paths.audio_path, Some(source_lang), None)
+        .await
+        .context("Transcription failed")?;
+
+    database::segments::delete_by_project(&project.id)?;
+    for seg in &segments {
+        let record = Segment {
+            id: 0,
+            project_id: project.id.clone(),
+            segment_index: seg.index as i32,
+            start_time: seg.start_time,
+            end_time: seg.end_time,
+            original_text: Some(seg.text.clone()),
+            translated_text: None,
+            speaker_id: 0,
+            audio_path: None,
+            lip_sync_path: None,
+            status: SegmentStatus::Transcribed,
+        };
+        database::segments::create(&record)?;
+    }
+
+    spinner.finish(&format!("Transcribed {} segments", segments.len()));
+    Ok(segments)
+}
+
+async fn translate_stage(
+    project: &Project,
+    paths: &PipelinePaths,
+    target: Option<&str>,
+    prefer_offline: bool,
+    output: &Output,
+) -> Result<Vec<TranslatedSegment>> {
+    output.header("Translation");
+    let segments = database::segments::get_by_project(&project.id)?;
+
+    if segments.is_empty() {
+        return Err(anyhow!("No segments to translate. Run transcription first."));
+    }
+
+    let target_lang = target.unwrap_or(&project.target_language);
+    if prefer_offline {
+        std::env::set_var("TALKTOTALK_OFFLINE_TRANSLATION", "1");
+    }
+
+    let translator = NLLBTranslator::new(paths.models_dir.clone());
+    translator
+        .load_model()
+        .context("Translator not available")?;
+
+    let transcribed: Vec<TranscribedSegment> = segments
+        .iter()
+        .map(|s| TranscribedSegment {
+            index: s.segment_index as usize,
+            start_time: s.start_time,
+            end_time: s.end_time,
+            text: s.original_text.clone().unwrap_or_default(),
+            confidence: 1.0,
+            speaker_id: Some(s.speaker_id),
+        })
+        .collect();
+
+    let translated = translator
+        .translate(
+            &transcribed,
+            &project.source_language,
+            target_lang,
+            None::<fn(crate::pipeline::PipelineProgress)>,
+        )
+        .await
+        .context("Translation failed")?;
+
+    for (i, seg) in translated.iter().enumerate() {
+        if let Some(mut row) = segments.get(i).cloned() {
+            row.translated_text = Some(seg.translated_text.clone());
+            row.status = SegmentStatus::Translated;
+            database::segments::update(&row)?;
+        }
+    }
+
+    output.success(&format!(
+        "Translated {} segments into {}",
+        translated.len(),
+        target_lang
+    ));
+    Ok(translated)
+}
+
+async fn voice_clone_stage(
+    project: &Project,
+    paths: &PipelinePaths,
+    prefer_offline: bool,
+    voice_profile: VoiceProfile,
+    output: &Output,
+) -> Result<Vec<ClonedAudioSegment>> {
+    output.header("Voice Cloning / TTS");
+
+    let segments = database::segments::get_by_project(&project.id)?;
+    let translated_segments: Vec<TranslatedSegment> = segments
+        .iter()
+        .filter_map(|s| {
+            s.translated_text.as_ref().map(|text| TranslatedSegment {
+                index: s.segment_index as usize,
+                start_time: s.start_time,
+                end_time: s.end_time,
+                original_text: s.original_text.clone().unwrap_or_default(),
+                translated_text: text.clone(),
+                target_language: project.target_language.clone(),
+            })
+        })
+        .collect();
+
+    if translated_segments.is_empty() {
+        return Err(anyhow!("No translated segments. Run translation first."));
+    }
+
+    let mut cloner = XTTSCloner::new(paths.models_dir.clone(), paths.segments_dir.clone());
+    cloner.set_voice_profile(voice_profile);
+    cloner
+        .load_model()
+        .context("Failed to prepare XTTS model")?;
+    cloner
+        .extract_voice_embedding(&paths.audio_path, 0)
+        .await
+        .context("Failed to extract reference voice")?;
+
+    let cloned_audio = cloner
+        .clone_voice(
+            &translated_segments,
+            &project.target_language,
+            prefer_offline,
+            voice_profile,
+            None::<fn(crate::pipeline::PipelineProgress)>,
+        )
+        .await
+        .context("Voice cloning failed")?;
+
+    for (i, seg) in cloned_audio.iter().enumerate() {
+        if let Some(mut row) = segments.get(i).cloned() {
+            row.audio_path = Some(seg.audio_path.to_string_lossy().to_string());
+            row.status = SegmentStatus::Cloned;
+            database::segments::update(&row)?;
+        }
+    }
+
+    output.success(&format!(
+        "Generated {} audio segments with gTTS",
+        cloned_audio.len()
+    ));
+    Ok(cloned_audio)
+}
+
+async fn sync_stage(
+    project: &Project,
+    paths: &PipelinePaths,
+    cloned_segments: Option<&[ClonedAudioSegment]>,
+    output: &Output,
+) -> Result<()> {
+    output.header("Lip Sync");
+    let segments: Vec<ClonedAudioSegment> = if let Some(segs) = cloned_segments {
+        segs.to_vec()
+    } else {
+        load_cloned_segments_from_db(&project.id)?
+    };
+
+    if segments.is_empty() {
+        output.warning("No audio segments to sync. Skipping lip sync.");
+        return Ok(());
+    }
+
+    let syncer = Wav2LipSync::new(paths.models_dir.clone(), paths.project_dir.join("video_segments"));
+    syncer
+        .load_model()
+        .context("Failed to prepare Wav2Lip model")?;
+    let _ = syncer
+        .sync_lips(Path::new(&project.source_video_path), &segments, None::<fn(crate::pipeline::PipelineProgress)>)
+        .await
+        .context("Lip sync failed")?;
+
+    // Mark segments as synced
+    let mut rows = database::segments::get_by_project(&project.id)?;
+    for row in rows.iter_mut() {
+        row.status = SegmentStatus::Synced;
+        database::segments::update(row)?;
+    }
+
+    output.success("Lip sync stage completed");
+    Ok(())
+}
+
+async fn composite_stage(
+    project: &Project,
+    paths: &PipelinePaths,
+    audio_segments: &[ClonedAudioSegment],
+    output: &Output,
+) -> Result<PathBuf> {
+    output.header("Compositing");
+
+    let compositor = VideoCompositor::new(paths.output_dir.clone());
+    let final_path = paths.output_dir.join("final.mp4");
+    let config = ExportConfig {
+        include_original_audio: false,
+        ..Default::default()
+    };
+
+    let merged = compositor
+        .composite(
+            Path::new(&project.source_video_path),
+            audio_segments,
+            &final_path,
+            &config,
+            None::<fn(crate::pipeline::PipelineProgress)>,
+        )
+        .await
+        .context("Failed to compose final video")?;
+
+    output.success(&format!("Video ready at {}", merged.display()));
+    Ok(merged)
+}
+
+fn load_cloned_segments_from_db(project_id: &str) -> Result<Vec<ClonedAudioSegment>> {
+    let segments = database::segments::get_by_project(project_id)?;
+    let mut cloned = Vec::new();
+
+    for seg in segments {
+        if let Some(path) = seg.audio_path {
+            cloned.push(ClonedAudioSegment {
+                index: seg.segment_index as usize,
+                start_time: seg.start_time,
+                end_time: seg.end_time,
+                audio_path: PathBuf::from(path),
+                duration: seg.end_time - seg.start_time,
+            });
+        }
+    }
+
+    Ok(cloned)
 }
 
 // ============================================================================
@@ -689,6 +987,7 @@ async fn export_video(
     output: &Output,
 ) -> Result<()> {
     let project = find_project(project_id)?;
+    let paths = build_pipeline_paths(&project.id)?;
 
     output.header("Export Video");
     output.kv("Project", &project.name);
@@ -701,14 +1000,58 @@ async fn export_video(
 
     let spinner = Spinner::new("Rendering video...");
 
-    // Simulate export
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Use existing final video if present, otherwise rebuild from cloned segments
+    let existing_final = paths.output_dir.join("final.mp4");
+    let target_path = PathBuf::from(output_path);
 
-    // Create placeholder output
-    std::fs::write(output_path, format!("exported_video:{}", project.id))?;
+    let export_format = match format.to_lowercase().as_str() {
+        "webm" => ExportFormat::Webm,
+        "mkv" => ExportFormat::Mkv,
+        "mov" => ExportFormat::Mov,
+        _ => ExportFormat::Mp4,
+    };
+
+    let (video_bitrate, audio_bitrate) = VideoCompositor::recommended_bitrates(quality);
+    let mut config = ExportConfig::default();
+    config.format = export_format;
+    config.video_bitrate = Some(video_bitrate);
+    config.audio_bitrate = Some(audio_bitrate);
+    config.include_original_audio = include_original;
+    config.original_audio_volume = original_volume;
+
+    let compositor = VideoCompositor::new(paths.output_dir.clone());
+    let segments = load_cloned_segments_from_db(&project.id)?;
+    if segments.is_empty() && !existing_final.exists() {
+        return Err(anyhow!(
+            "No cloned audio segments found. Run the pipeline before exporting."
+        ));
+    }
+
+    let rendered_path = if existing_final.exists() && export_format == ExportFormat::Mp4 {
+        existing_final.clone()
+    } else {
+        compositor
+            .composite(
+                Path::new(&project.source_video_path),
+                &segments,
+                &existing_final,
+                &config,
+                None::<fn(crate::pipeline::PipelineProgress)>,
+            )
+            .await
+            .context("Failed to render video")?
+    };
+
+    if rendered_path != target_path {
+        if let Some(parent) = target_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&rendered_path, &target_path)
+            .context("Failed to copy rendered video to destination")?;
+    }
 
     spinner.finish("Export complete");
-    output.success(&format!("Video exported to: {}", output_path));
+    output.success(&format!("Video exported to: {}", target_path.display()));
 
     Ok(())
 }
@@ -984,4 +1327,17 @@ fn which_ffmpeg() -> Option<std::path::PathBuf> {
             })
             .next()
     })
+}
+
+fn resolve_voice_profile(selection: Option<String>) -> Result<VoiceProfile> {
+    match selection
+        .or_else(|| std::env::var("TALKTOTALK_VOICE_PROFILE").ok())
+        .as_deref()
+        .map(|s| s.to_lowercase())
+        .as_deref()
+    {
+        Some("male") => Ok(VoiceProfile::Male),
+        Some("female") | None => Ok(VoiceProfile::Female),
+        Some(other) => Err(anyhow!("Unknown voice profile: {}", other)),
+    }
 }

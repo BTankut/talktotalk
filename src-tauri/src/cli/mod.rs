@@ -190,6 +190,14 @@ pub enum PipelineCommands {
         /// Dry run (show what would be done without executing)
         #[arg(long)]
         dry_run: bool,
+
+        /// Prefer offline engines (pyttsx3/installed models) over online services
+        #[arg(long)]
+        offline: bool,
+
+        /// Voice profile to use for TTS (male|female)
+        #[arg(long)]
+        voice_profile: Option<String>,
     },
 
     /// Run only transcription stage
@@ -220,6 +228,14 @@ pub enum PipelineCommands {
         /// Speaker ID to use for cloning
         #[arg(long)]
         speaker: Option<i32>,
+
+        /// Prefer offline TTS engine
+        #[arg(long)]
+        offline: bool,
+
+        /// Voice profile to use for TTS (male|female)
+        #[arg(long)]
+        voice_profile: Option<String>,
     },
 
     /// Run only lip sync stage

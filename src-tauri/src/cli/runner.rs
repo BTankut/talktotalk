@@ -175,6 +175,8 @@ async fn interactive_run_pipeline(output: &Output) -> Result<()> {
                 skip: None,
                 resume_from: None,
                 dry_run: false,
+                offline: false,
+                voice_profile: None,
             };
             execute_pipeline_command(cmd, output).await
         }
@@ -196,6 +198,8 @@ async fn interactive_run_pipeline(output: &Output) -> Result<()> {
             let cmd = super::PipelineCommands::Clone {
                 project_id,
                 speaker: None,
+                offline: false,
+                voice_profile: None,
             };
             execute_pipeline_command(cmd, output).await
         }

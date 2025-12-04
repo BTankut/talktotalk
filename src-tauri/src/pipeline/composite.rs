@@ -186,45 +186,67 @@ impl VideoCompositor {
             });
         }
 
-        let concat_list = self.temp_dir.join("concat_list.txt");
         let combined_audio = self.temp_dir.join("combined_audio.wav");
 
-        // Create concat list file
-        let mut list_content = String::new();
-        for segment in segments {
-            if segment.audio_path.exists() {
-                list_content.push_str(&format!(
-                    "file '{}'\n",
-                    segment.audio_path.display()
-                ));
-            }
+        if segments.is_empty() {
+            self.create_silence(&combined_audio, 10.0).await?;
+            return Ok(combined_audio);
         }
 
-        std::fs::write(&concat_list, &list_content)
-            .map_err(|e| PipelineError::IoError(e))?;
+        let mut ordered = segments.to_vec();
+        ordered.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap_or(std::cmp::Ordering::Equal));
 
-        // If we have segments, concatenate them
-        if !list_content.is_empty() {
-            let output = Command::new("ffmpeg")
-                .args([
-                    "-y",
-                    "-f", "concat",
-                    "-safe", "0",
-                    "-i", concat_list.to_str().unwrap(),
-                    "-c", "copy",
-                    combined_audio.to_str().unwrap(),
-                ])
-                .output()
-                .map_err(|e| PipelineError::AudioError(format!("FFmpeg error: {}", e)))?;
+        let mut args: Vec<String> = vec!["-y".to_string()];
+        for segment in &ordered {
+            args.push("-i".to_string());
+            args.push(segment.audio_path.to_string_lossy().to_string());
+        }
 
-            if !output.status.success() {
-                let error = String::from_utf8_lossy(&output.stderr);
-                tracing::warn!("Audio concatenation warning: {}", error);
-                // Create silence as fallback
-                self.create_silence(&combined_audio, 10.0).await?;
-            }
-        } else {
-            // No segments, create silence
+        let mut filters = Vec::new();
+        for (idx, segment) in ordered.iter().enumerate() {
+            let delay_ms = (segment.start_time * 1000.0).max(0.0).round() as i64;
+            filters.push(format!(
+                "[{idx}:a]adelay={delay}|{delay}[a{idx}]",
+                idx = idx,
+                delay = delay_ms
+            ));
+        }
+
+        let amix_inputs = (0..ordered.len())
+            .map(|i| format!("[a{}]", i))
+            .collect::<String>();
+
+        let filter_complex = format!(
+            "{}{}{}amix=inputs={}:normalize=0:duration=longest[out]",
+            filters.join(";"),
+            if !filters.is_empty() { ";" } else { "" },
+            amix_inputs,
+            ordered.len()
+        );
+
+        args.push("-filter_complex".to_string());
+        args.push(filter_complex);
+        args.push("-map".to_string());
+        args.push("[out]".to_string());
+        args.extend([
+            "-ac".to_string(),
+            "1".to_string(),
+            "-ar".to_string(),
+            "24000".to_string(),
+            "-c:a".to_string(),
+            "pcm_s16le".to_string(),
+            combined_audio.to_string_lossy().to_string(),
+        ]);
+
+        let output = Command::new("ffmpeg")
+            .args(&args)
+            .output()
+            .map_err(|e| PipelineError::AudioError(format!("FFmpeg error: {}", e)))?;
+
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!("Audio concatenation warning: {}", error);
+            // Create silence as fallback
             self.create_silence(&combined_audio, 10.0).await?;
         }
 
@@ -306,6 +328,8 @@ impl VideoCompositor {
             ]);
         }
 
+        // Keep final duration aligned with the shortest stream (typically the video)
+        args.push("-shortest".to_string());
         args.push(output_path.to_str().unwrap().to_string());
 
         if let Some(ref callback) = progress_callback {

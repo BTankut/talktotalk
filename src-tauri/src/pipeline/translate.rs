@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+
 use parking_lot::Mutex;
+use reqwest::Url;
 
 use super::{PipelineError, PipelineProgress, PipelineResult, TranscribedSegment, TranslatedSegment};
 
@@ -66,8 +68,8 @@ impl NLLBTranslator {
         let mut translated = Vec::with_capacity(total_segments);
 
         // Convert language codes to NLLB format
-        let src_code = Self::to_nllb_code(source_language);
-        let tgt_code = Self::to_nllb_code(target_language);
+        let src_code = Self::normalize_lang_code(source_language);
+        let tgt_code = Self::normalize_lang_code(target_language);
 
         for (idx, segment) in segments.iter().enumerate() {
             // Report progress
@@ -119,17 +121,21 @@ impl NLLBTranslator {
     async fn translate_text(
         &self,
         text: &str,
-        _source_lang: &str,
+        source_lang: &str,
         target_lang: &str,
     ) -> PipelineResult<String> {
-        // In production, this would:
-        // 1. Tokenize input text
-        // 2. Add language tokens
-        // 3. Run ONNX inference
-        // 4. Decode output tokens
+        let prefer_offline = std::env::var("TALKTOTALK_OFFLINE_TRANSLATION")
+            .map(|v| v == "1" || v.to_lowercase() == "true")
+            .unwrap_or(false);
 
-        // For now, return placeholder translation
-        Ok(format!("[{} - {}]", target_lang.to_uppercase(), text))
+        if prefer_offline {
+            if let Ok(off) = self.translate_with_argos(text, source_lang, target_lang).await {
+                return Ok(off);
+            }
+            tracing::warn!("Offline translation failed, falling back to online API");
+        }
+
+        self.translate_via_http(text, source_lang, target_lang).await
     }
 
     /// Translate with context from surrounding segments
@@ -151,8 +157,8 @@ impl NLLBTranslator {
         let total_segments = segments.len();
         let mut translated = Vec::with_capacity(total_segments);
 
-        let src_code = Self::to_nllb_code(source_language);
-        let tgt_code = Self::to_nllb_code(target_language);
+        let src_code = Self::normalize_lang_code(source_language);
+        let tgt_code = Self::normalize_lang_code(target_language);
 
         for (idx, segment) in segments.iter().enumerate() {
             // Report progress
@@ -213,15 +219,23 @@ impl NLLBTranslator {
     /// Translate text with surrounding context
     async fn translate_with_context_text(
         &self,
-        _text: &str,
+        text: &str,
         context: &[&str],
-        target_idx: usize,
-        _source_lang: &str,
+        _target_idx: usize,
+        source_lang: &str,
         target_lang: &str,
     ) -> PipelineResult<String> {
-        // In production, this would concatenate context and translate as a unit
-        let target_text = context.get(target_idx).unwrap_or(&"");
-        Ok(format!("[{} - {}]", target_lang.to_uppercase(), target_text))
+        let mut combined = String::new();
+        for (idx, ctx) in context.iter().enumerate() {
+            if idx > 0 {
+                combined.push_str(". ");
+            }
+            combined.push_str(ctx);
+        }
+
+        // Prefer translating the exact text, but include context to help the free API
+        let payload = format!("{} [{}]", text, combined);
+        self.translate_text(&payload, source_lang, target_lang).await
     }
 
     /// Convert standard language code to NLLB format
@@ -249,6 +263,121 @@ impl NLLBTranslator {
             "cs" => "ces_Latn".to_string(),
             _ => format!("{}_Latn", lang),
         }
+    }
+
+    /// Normalize to two/three letter codes for the HTTP translator
+    fn normalize_lang_code(lang: &str) -> String {
+        match lang.to_lowercase().as_str() {
+            "eng_latn" | "en" => "en".to_string(),
+            "spa_latn" | "es" => "es".to_string(),
+            "fra_latn" | "fr" => "fr".to_string(),
+            "deu_latn" | "de" => "de".to_string(),
+            "ita_latn" | "it" => "it".to_string(),
+            "por_latn" | "pt" => "pt".to_string(),
+            "tur_latn" | "tr" => "tr".to_string(),
+            other => {
+                // Fallback: take the part before underscore if present
+                other.split('_').next().unwrap_or(other).to_string()
+            }
+        }
+    }
+
+    async fn translate_with_argos(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> PipelineResult<String> {
+        use tokio::process::Command;
+        let script = r#"
+import sys
+
+text = sys.argv[1]
+src = sys.argv[2]
+dst = sys.argv[3]
+
+try:
+    import argostranslate.translate as t
+except ImportError:
+    sys.stderr.write("argos missing\n")
+    sys.exit(2)
+
+langs = t.get_installed_languages()
+src_lang = next((l for l in langs if l.code.startswith(src)), None)
+dst_lang = next((l for l in langs if l.code.startswith(dst)), None)
+if not src_lang or not dst_lang:
+    sys.stderr.write("model missing\n")
+    sys.exit(3)
+
+translation = src_lang.get_translation(dst_lang)
+print(translation.translate(text))
+"#;
+
+        let output = Command::new("python3")
+            .arg("-u")
+            .arg("-c")
+            .arg(script)
+            .arg(text)
+            .arg(source_lang)
+            .arg(target_lang)
+            .output()
+            .await
+            .map_err(|e| PipelineError::ProcessingError(format!("argos call failed: {}", e)))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(PipelineError::ProcessingError(format!(
+                "argos translate failed: {}",
+                stderr.trim()
+            )));
+        }
+
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    async fn translate_via_http(
+        &self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> PipelineResult<String> {
+        let mut url = Url::parse("https://translate.googleapis.com/translate_a/single")
+            .map_err(|e| PipelineError::ProcessingError(format!("Failed to build translate URL: {}", e)))?;
+
+        url.query_pairs_mut()
+            .append_pair("client", "gtx")
+            .append_pair("sl", if source_lang.is_empty() { "auto" } else { source_lang })
+            .append_pair("tl", target_lang)
+            .append_pair("dt", "t")
+            .append_pair("q", text);
+
+        let response = reqwest::get(url.clone())
+            .await
+            .map_err(|e| PipelineError::ProcessingError(format!("Translation request failed: {}", e)))?;
+
+        let body = response
+            .text()
+            .await
+            .map_err(|e| PipelineError::ProcessingError(format!("Failed to read translation body: {}", e)))?;
+
+        let value: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|e| PipelineError::ProcessingError(format!("Failed to parse translation response: {}", e)))?;
+
+        let translated = value
+            .get(0)
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                let mut out = String::new();
+                for item in arr {
+                    if let Some(segment) = item.get(0).and_then(|s| s.as_str()) {
+                        out.push_str(segment);
+                    }
+                }
+                if out.is_empty() { None } else { Some(out) }
+            })
+            .ok_or_else(|| PipelineError::ProcessingError("Unexpected translation response shape".to_string()))?;
+
+        Ok(translated)
     }
 
     /// Get list of supported languages (200+ in full NLLB)

@@ -137,7 +137,7 @@ pub async fn start_pipeline(
 
 use crate::pipeline::{
     composite::ExportConfig,
-    WhisperSTT, NLLBTranslator, XTTSCloner, Wav2LipSync, VideoCompositor
+    WhisperSTT, NLLBTranslator, XTTSCloner, Wav2LipSync, VideoCompositor, clone::VoiceProfile,
 };
 
 async fn run_pipeline(
@@ -313,11 +313,16 @@ async fn run_pipeline(
     // Extract embedding from original audio (mock)
     cloner.extract_voice_embedding(&audio_path, 0).await.map_err(|e| e.to_string())?;
 
-    let cloned_audio_segments = cloner.clone_voice(
-        &translated_segments,
-        &project.target_language,
-        Some(|p| callback_clone(p)),
-    ).await.map_err(|e| e.to_string())?;
+    let cloned_audio_segments = cloner
+        .clone_voice(
+            &translated_segments,
+            &project.target_language,
+            false, // prefer_offline_tts
+            VoiceProfile::Female,
+            Some(|p| callback_clone(p)),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Update DB with audio paths
     for (i, cloned) in cloned_audio_segments.iter().enumerate() {
