@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { Button } from '../ui/Button';
 
 interface VideoPreviewProps {
@@ -19,6 +20,25 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
+  const [src, setSrc] = useState<string>('');
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!videoPath) {
+      setSrc('');
+      setLoadError(null);
+      return;
+    }
+
+    const resolved = resolveVideoSrc(videoPath);
+    setSrc(resolved);
+    setLoadError(null);
+
+    // Force reload when source changes
+    if (videoRef.current) {
+      videoRef.current.load();
+    }
+  }, [videoPath]);
 
   useEffect(() => {
     if (videoRef.current && Math.abs(videoRef.current.currentTime - currentTime) > 0.5) {
@@ -94,14 +114,32 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       {/* Video */}
       <video
         ref={videoRef}
-        src={`file://${videoPath}`}
+        src={src}
         className="w-full aspect-video object-contain"
+        preload="metadata"
+        playsInline
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={() => setIsPlaying(false)}
+        onError={(e) => {
+          const err = e.currentTarget.error;
+          const message = err ? `${err.message} (code ${err.code})` : 'Unknown playback error';
+          setLoadError(message);
+          console.error("Video playback error:", err);
+        }}
       />
+
+      {loadError && (
+        <div className="absolute inset-0 bg-black/70 text-white flex items-center justify-center text-sm px-6 text-center">
+          <div>
+            <p className="font-semibold mb-1">Video could not be loaded</p>
+            <p className="text-white/70 break-all">{loadError}</p>
+            <p className="text-white/60 mt-2">Path: {videoPath}</p>
+          </div>
+        </div>
+      )}
 
       {/* Controls overlay */}
       <div className="absolute bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-black/80 to-transparent">
@@ -177,3 +215,22 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     </div>
   );
 };
+
+function resolveVideoSrc(path: string): string {
+  // Tauri asset pipeline
+  try {
+    // @ts-expect-error: injected by Tauri at runtime
+    if (typeof window !== 'undefined' && window.__TAURI_METADATA__) {
+      return convertFileSrc(path);
+    }
+  } catch {
+    // fall through
+  }
+
+  // Web or non-Tauri preview fallback
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('asset://')) {
+    return path;
+  }
+
+  return path.startsWith('file://') ? path : `file://${path}`;
+}
