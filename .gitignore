@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Media files
+*.mp4
+*.mov
+*.wav
+*.mp3
