@@ -196,15 +196,28 @@ npm run test:all
 TalkToTalk also includes a CLI for automation and scripting:
 
 ```bash
-# Process a video
-talktotalk process input.mp4 --target-lang es --output output.mp4
+# Create a project
+cargo run --bin talktotalk-cli -- project create --name "My Dub" --video input.mp4 --target-lang es
 
-# List available models
-talktotalk models list
+# Run full pipeline
+cargo run --bin talktotalk-cli -- pipeline run <project_id>
 
-# Download models
-talktotalk models download whisper-medium
+# Prefer offline engines + male voice profile
+cargo run --bin talktotalk-cli -- pipeline run <project_id> --offline --voice-profile male
+
+# Skip finished stages (re-clone + export only)
+cargo run --bin talktotalk-cli -- pipeline run <project_id> --skip transcribe,translate,sync
+
+# List models (placeholder until full model manager wires in)
+cargo run --bin talktotalk-cli -- model list
 ```
+
+CLI voice/engine controls:
+- `--voice-profile male|female` or env `TALKTOTALK_VOICE_PROFILE`.
+- `--offline` or `TALKTOTALK_OFFLINE=1` to prefer offline TTS/translation (pyttsx3 + argos-translate). Falls back to online if missing.
+- `TALKTOTALK_OFFLINE_TRANSLATION=1` forces offline translation even without the global flag.
+
+---
 
 ## Contributing
 
