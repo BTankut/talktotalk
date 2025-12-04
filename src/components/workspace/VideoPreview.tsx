@@ -179,12 +179,13 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
             if (!videoRef.current) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const percent = (e.clientX - rect.left) / rect.width;
-            videoRef.current.currentTime = percent * duration;
+            const target = duration > 0 ? percent * duration : 0;
+            videoRef.current.currentTime = target;
           }}
         >
           <div
             className="h-full bg-[var(--color-accent)] transition-all"
-            style={{ width: `${(currentTime / duration) * 100}%` }}
+            style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
           />
         </div>
 
@@ -250,7 +251,8 @@ function resolveVideoSrc(path: string): string {
   try {
     // @ts-expect-error: injected by Tauri at runtime
     if (typeof window !== 'undefined' && window.__TAURI_METADATA__) {
-      return convertFileSrc(path);
+      // Always convert, even if already file://
+      return convertFileSrc(path.replace('file://', ''));
     }
   } catch {
     // fall through
