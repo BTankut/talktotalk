@@ -11,6 +11,8 @@ pub struct ProjectResponse {
     pub name: String,
     #[serde(rename = "sourceVideoPath")]
     pub source_video_path: String,
+    #[serde(rename = "outputVideoPath")]
+    pub output_video_path: Option<String>,
     #[serde(rename = "sourceLanguage")]
     pub source_language: String,
     #[serde(rename = "targetLanguage")]
@@ -32,6 +34,7 @@ impl From<Project> for ProjectResponse {
             id: p.id,
             name: p.name,
             source_video_path: p.source_video_path,
+            output_video_path: None,
             source_language: p.source_language,
             target_language: p.target_language,
             status: p.status.to_string(),
@@ -122,18 +125,21 @@ pub async fn create_project(
 }
 
 #[tauri::command]
-pub async fn get_projects() -> Result<Vec<ProjectResponse>, String> {
+pub async fn get_projects(app_handle: tauri::AppHandle) -> Result<Vec<ProjectResponse>, String> {
     let projects = database::projects::get_all().map_err(|e| e.to_string())?;
-    Ok(projects.into_iter().map(ProjectResponse::from).collect())
+    Ok(projects
+        .into_iter()
+        .map(|p| attach_paths(&app_handle, p))
+        .collect())
 }
 
 #[tauri::command]
-pub async fn get_project(id: String) -> Result<ProjectResponse, String> {
+pub async fn get_project(id: String, app_handle: tauri::AppHandle) -> Result<ProjectResponse, String> {
     let project = database::projects::get(&id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
 
-    Ok(ProjectResponse::from(project))
+    Ok(attach_paths(&app_handle, project))
 }
 
 #[tauri::command]
@@ -238,4 +244,21 @@ pub async fn select_video_file() -> Result<Option<String>, String> {
 pub async fn select_output_path(_default_name: String) -> Result<Option<String>, String> {
     // This will be handled by the frontend using @tauri-apps/plugin-dialog
     Ok(None)
+}
+
+fn attach_paths(app_handle: &tauri::AppHandle, project: Project) -> ProjectResponse {
+    let mut resp = ProjectResponse::from(project);
+
+    if let Ok(app_data_dir) = app_handle.path().app_data_dir() {
+        let output = app_data_dir
+            .join("projects")
+            .join(&resp.id)
+            .join("output")
+            .join("final.mp4");
+        if output.exists() {
+            resp.output_video_path = Some(output.to_string_lossy().to_string());
+        }
+    }
+
+    resp
 }

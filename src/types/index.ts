@@ -10,6 +10,7 @@ export interface Project {
   processedDuration: number;
   createdAt: string;
   updatedAt: string;
+  outputVideoPath?: string | null;
 }
 
 export type ProjectStatus = 'created' | 'processing' | 'paused' | 'completed' | 'error';

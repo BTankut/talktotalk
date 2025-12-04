@@ -97,7 +97,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({ projectId, onBack 
           {/* Video Preview */}
           <div className="mb-4">
             <VideoPreview
-              videoPath={project.sourceVideoPath}
+              videoPath={project.outputVideoPath || project.sourceVideoPath}
               currentTime={currentTime}
               onTimeUpdate={setCurrentTime}
               onDurationChange={setDuration}
