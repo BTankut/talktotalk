@@ -43,7 +43,7 @@ export const PipelineProgress: React.FC<PipelineProgressProps> = ({ onClose }) =
       {/* Main progress */}
       <div className="flex items-center justify-center mb-8">
         <div className="relative">
-          <CircularProgress value={progress} size={160} strokeWidth={8} />
+          <CircularProgress value={progress} size={160} strokeWidth={8} showLabel={false} />
           <div className="absolute inset-0 flex flex-col items-center justify-center">
             <span className="text-3xl font-display font-bold text-gradient">
               {Math.round(progress)}%

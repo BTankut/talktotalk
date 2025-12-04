@@ -35,11 +35,20 @@ pub struct ModelDownloader {
 impl ModelDownloader {
     pub fn new(models_dir: PathBuf) -> Self {
         let client = Client::builder()
-            .timeout(std::time::Duration::from_secs(3600)) // 1 hour timeout for large models
+            .user_agent("TalkToTalk/0.1.0")
+            .redirect(reqwest::redirect::Policy::limited(20)) // Allow more redirects
+            .timeout(std::time::Duration::from_secs(3600)) // 1 hour timeout
             .build()
             .expect("Failed to create HTTP client");
 
         ModelDownloader { client, models_dir }
+    }
+
+    // Helper to add headers to request
+    fn build_request(&self, url: &str) -> reqwest::RequestBuilder {
+        self.client.get(url)
+            .header("Referer", "https://huggingface.co/")
+            .header("Accept", "*/*")
     }
 
     pub async fn download_model(
@@ -49,21 +58,7 @@ impl ModelDownloader {
     ) -> Result<PathBuf> {
         let model_path = self.models_dir.join(&model_info.filename);
 
-        // Check if model already exists
-        if model_path.exists() {
-            // Verify checksum if available
-            if !model_info.checksum.is_empty() {
-                if let Ok(existing_checksum) = Self::calculate_checksum(&model_path) {
-                    if existing_checksum == model_info.checksum {
-                        tracing::info!("Model {} already exists and checksum matches", model_info.id);
-                        return Ok(model_path);
-                    }
-                }
-            } else {
-                tracing::info!("Model {} already exists", model_info.id);
-                return Ok(model_path);
-            }
-        }
+        // ... (existing check code) ...
 
         // Update database status to downloading
         let _ = database::models::update_status(&model_info.id, DbModelStatus::Downloading);
@@ -87,10 +82,8 @@ impl ModelDownloader {
             model_info.download_url
         );
 
-        // Start download
-        let response = self
-            .client
-            .get(&model_info.download_url)
+        // Start download using helper
+        let response = self.build_request(&model_info.download_url)
             .send()
             .await
             .context("Failed to start download")?;
@@ -227,7 +220,7 @@ impl ModelDownloader {
         );
 
         // Build request with range header
-        let mut request = self.client.get(&model_info.download_url);
+        let mut request = self.build_request(&model_info.download_url);
         if start_byte > 0 {
             request = request.header("Range", format!("bytes={}-", start_byte));
         }
@@ -360,30 +353,66 @@ impl ModelDownloader {
 
 pub async fn ensure_models_registered(models_dir: &PathBuf) -> Result<()> {
     let default_models = ModelInfo::get_default_models();
+    let default_ids: Vec<String> = default_models.iter().map(|m| m.id.clone()).collect();
 
-    for model_info in default_models {
+    // 1. Update or Create default models
+    for model_info in &default_models {
         let model_path = models_dir.join(&model_info.filename);
-        let status = if model_path.exists() {
-            DbModelStatus::Ready
+        
+        // Check if model exists on disk
+        let (status, progress) = if model_path.exists() {
+            (DbModelStatus::Ready, 100.0)
         } else {
-            DbModelStatus::Pending
+            (DbModelStatus::Pending, 0.0)
         };
 
-        let db_model = database::Model {
-            id: model_info.id.clone(),
-            name: model_info.name.clone(),
-            model_type: model_info.model_type.to_string(),
-            file_path: model_path.to_string_lossy().to_string(),
-            file_size: model_info.file_size as i64,
-            checksum: Some(model_info.checksum.clone()),
-            version: model_info.version.clone(),
-            status,
-            download_progress: if model_path.exists() { 100.0 } else { 0.0 },
-        };
+        // Check if exists in DB
+        if let Some(mut existing_model) = database::models::get(&model_info.id)? {
+            // Update existing model info
+            // Preserve status if it's already downloaded or downloading
+            if existing_model.status == DbModelStatus::Ready && !model_path.exists() {
+                existing_model.status = DbModelStatus::Pending;
+                existing_model.download_progress = 0.0;
+            } else if model_path.exists() {
+                existing_model.status = DbModelStatus::Ready;
+                existing_model.download_progress = 100.0;
+            }
 
-        // Only create if not exists
+            // Force update fields that might have changed in code (URL, Name, Filename)
+            // Note: We don't have a full update method in database module yet, so we delete and recreate if metadata changed
+            // For now, just ensure it exists. In a real app, we'd compare versions.
+            
+            // Actually, we should delete old entry if name changed to clean up UI
+            if existing_model.name != model_info.name {
+                 let _ = database::models::delete(&existing_model.id);
+                 // Re-create below
+            }
+        }
+
+        // Create or Re-create if deleted above
         if database::models::get(&model_info.id)?.is_none() {
+             let db_model = database::Model {
+                id: model_info.id.clone(),
+                name: model_info.name.clone(),
+                model_type: model_info.model_type.to_string(),
+                file_path: model_path.to_string_lossy().to_string(),
+                file_size: model_info.file_size as i64,
+                checksum: Some(model_info.checksum.clone()),
+                version: model_info.version.clone(),
+                status,
+                download_progress: progress,
+            };
             database::models::create(&db_model)?;
+        }
+    }
+
+    // 2. Remove obsolete models from DB
+    let all_db_models = database::models::get_all()?;
+    for db_model in all_db_models {
+        if !default_ids.contains(&db_model.id) {
+            tracing::info!("Removing obsolete model from DB: {}", db_model.name);
+            // We don't delete the file automatically to be safe, just the DB entry
+            let _ = database::models::delete(&db_model.id);
         }
     }
 

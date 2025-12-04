@@ -70,12 +70,12 @@ impl ModelInfo {
                 version: "1.0".to_string(),
             },
             ModelInfo {
-                id: "nllb-200-distilled".to_string(),
-                name: "NLLB-200 Distilled".to_string(),
+                id: "m2m100-418m".to_string(),
+                name: "M2M100 (418M) - Modern Translator".to_string(),
                 model_type: ModelType::Nllb,
-                filename: "nllb-200-distilled-int8.onnx".to_string(),
-                download_url: "https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/model.onnx".to_string(),
-                file_size: 600_000_000, // ~600MB
+                filename: "m2m100_418m_quantized.onnx".to_string(),
+                download_url: "https://huggingface.co/Xenova/m2m100_418M/resolve/main/onnx/encoder_model_quantized.onnx".to_string(),
+                file_size: 200_000_000, // ~200MB (Encoder only)
                 checksum: "".to_string(),
                 version: "1.0".to_string(),
             },
@@ -91,11 +91,11 @@ impl ModelInfo {
             },
             ModelInfo {
                 id: "wav2lip".to_string(),
-                name: "Wav2Lip".to_string(),
+                name: "Wav2Lip (Standard)".to_string(),
                 model_type: ModelType::Wav2lip,
-                filename: "wav2lip-fp16.onnx".to_string(),
-                download_url: "https://github.com/Rudrabha/Wav2Lip/raw/master/checkpoints/wav2lip.pth".to_string(),
-                file_size: 500_000_000, // ~500MB
+                filename: "wav2lip.onnx".to_string(),
+                download_url: "https://huggingface.co/bluefoxcreation/Wav2lip-Onnx/resolve/main/wav2lip.onnx".to_string(),
+                file_size: 360_000_000, // ~360MB
                 checksum: "".to_string(),
                 version: "1.0".to_string(),
             },

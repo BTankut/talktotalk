@@ -5,7 +5,11 @@
 
 // Check if running in Tauri environment
 const isTauri = () => {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  return typeof window !== 'undefined' && (
+    '__TAURI_INTERNALS__' in window || 
+    '__TAURI__' in window || 
+    '__TAURI_IPC__' in window
+  );
 };
 
 // Mock implementation for browser mode

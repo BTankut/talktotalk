@@ -136,6 +136,7 @@ pub async fn start_pipeline(
 }
 
 use crate::pipeline::{
+    composite::ExportConfig,
     WhisperSTT, NLLBTranslator, XTTSCloner, Wav2LipSync, VideoCompositor
 };
 
@@ -366,7 +367,28 @@ async fn run_pipeline(
         if state_guard.is_paused { return Ok(()); }
         state_guard.stage = PipelineStage::Compositing;
     }
-    // ... compositing logic ...
+    if cancel_rx.try_recv().is_ok() { return Err("Pipeline cancelled".to_string()); }
+
+    // Compose final video with dubbed audio
+    let compositor = VideoCompositor::new(project_dir.join("output"));
+    let export_path = project_dir.join("output").join("final.mp4");
+    let export_config = ExportConfig::default();
+
+    let _final_output = compositor.composite(
+        std::path::Path::new(&project.source_video_path),
+        &cloned_audio_segments,
+        &export_path,
+        &export_config,
+        Some(|p| callback_clone(p)),
+    ).await.map_err(|e| e.to_string())?;
+    
+    let _ = app_handle.emit(
+        "pipeline:stage_complete",
+        PipelineStageCompleteEvent {
+            stage: "compositing".to_string(),
+            segments: None,
+        },
+    );
     
     // Update project progress
     database::projects::update_progress(&project_id, project.total_duration).map_err(|e| e.to_string())?;
