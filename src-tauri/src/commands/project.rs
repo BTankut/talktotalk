@@ -143,7 +143,7 @@ pub async fn get_projects(app_handle: tauri::AppHandle) -> Result<Vec<ProjectRes
 }
 
 #[tauri::command]
-pub async fn get_project(id: String, app_handle: tauri::AppHandle) -> Result<ProjectResponse, String> {
+pub async fn get_project(app_handle: tauri::AppHandle, id: String) -> Result<ProjectResponse, String> {
     let project = database::projects::get(&id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Project not found".to_string())?;
