@@ -14,13 +14,18 @@ export const Timeline: React.FC<TimelineProps> = ({
   segments,
   onSeek,
 }) => {
+  // Guard against division by zero
+  const safeDuration = duration > 0 ? duration : 1;
+
   const formatTime = (time: number) => {
-    const minutes = Math.floor(time / 60);
-    const seconds = Math.floor(time % 60);
+    const safeTime = Number.isFinite(time) ? time : 0;
+    const minutes = Math.floor(safeTime / 60);
+    const seconds = Math.floor(safeTime % 60);
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
   };
 
   const generateTimeMarkers = () => {
+    if (duration <= 0) return [0];
     const markers = [];
     const interval = duration < 60 ? 10 : duration < 300 ? 30 : 60;
     for (let t = 0; t <= duration; t += interval) {
@@ -46,7 +51,7 @@ export const Timeline: React.FC<TimelineProps> = ({
           <div
             key={time}
             className="absolute flex flex-col items-center"
-            style={{ left: `${(time / duration) * 100}%` }}
+            style={{ left: `${(time / safeDuration) * 100}%` }}
           >
             <div className="w-px h-2 bg-[var(--color-text-muted)]/30" />
             <span className="text-[10px] font-mono text-[var(--color-text-muted)] -translate-x-1/2">
@@ -60,6 +65,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       <div
         className="relative h-10 rounded-lg bg-[var(--color-bg-primary)] cursor-pointer overflow-hidden"
         onClick={(e) => {
+          if (duration <= 0) return;
           const rect = e.currentTarget.getBoundingClientRect();
           const x = e.clientX - rect.left;
           const percent = x / rect.width;
@@ -76,8 +82,8 @@ export const Timeline: React.FC<TimelineProps> = ({
               transition-colors duration-200
             `}
             style={{
-              left: `${(segment.startTime / duration) * 100}%`,
-              width: `${((segment.endTime - segment.startTime) / duration) * 100}%`,
+              left: `${(segment.startTime / safeDuration) * 100}%`,
+              width: `${((segment.endTime - segment.startTime) / safeDuration) * 100}%`,
             }}
           />
         ))}
@@ -85,7 +91,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         {/* Playhead */}
         <div
           className="absolute top-0 bottom-0 w-0.5 bg-[var(--color-accent)] shadow-[0_0_10px_var(--color-accent)]"
-          style={{ left: `${(currentTime / duration) * 100}%` }}
+          style={{ left: `${(currentTime / safeDuration) * 100}%` }}
         >
           {/* Playhead handle */}
           <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-[var(--color-accent)] shadow-lg" />

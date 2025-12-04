@@ -59,7 +59,7 @@ export const PipelineProgress: React.FC<PipelineProgressProps> = ({ onClose }) =
 
       {/* Current stage */}
       <div className="text-center mb-6">
-        <h3 className="text-xl font-display font-semibold text-[var(--color-text-primary)] mb-1">
+        <h3 className="text-xl font-display font-semibold text-gradient mb-1">
           {stageName}
         </h3>
         {totalSegments > 0 && (

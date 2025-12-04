@@ -19,7 +19,10 @@ export const Progress: React.FC<ProgressProps> = ({
   label,
   animated = true,
 }) => {
-  const percentage = Math.min(Math.max((value / max) * 100, 0), 100);
+  // Guard against NaN/Infinity - use 0 as fallback
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
+  const percentage = Math.min(Math.max((safeValue / safeMax) * 100, 0), 100);
 
   const sizes = {
     sm: 'h-1',
@@ -111,9 +114,12 @@ export const CircularProgress: React.FC<CircularProgressProps> = ({
   max = 100,
   size = 80,
   strokeWidth = 6,
-  showLabel = true,
+  showLabel = false,
 }) => {
-  const percentage = Math.min(Math.max((value / max) * 100, 0), 100);
+  // Guard against NaN/Infinity - use 0 as fallback
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const safeMax = Number.isFinite(max) && max > 0 ? max : 100;
+  const percentage = Math.min(Math.max((safeValue / safeMax) * 100, 0), 100);
   const radius = (size - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
   const offset = circumference - (percentage / 100) * circumference;

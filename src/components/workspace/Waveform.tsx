@@ -21,6 +21,9 @@ export const Waveform: React.FC<WaveformProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const [hoveredTime, setHoveredTime] = useState<number | null>(null);
 
+  // Guard against division by zero
+  const safeDuration = duration > 0 ? duration : 1;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -48,8 +51,8 @@ export const Waveform: React.FC<WaveformProps> = ({
 
     // Draw segments background
     segments.forEach((segment) => {
-      const startX = (segment.start / duration) * width;
-      const endX = (segment.end / duration) * width;
+      const startX = (segment.start / safeDuration) * width;
+      const endX = (segment.end / safeDuration) * width;
       ctx.fillStyle = segment.color || 'rgba(6, 214, 214, 0.1)';
       ctx.fillRect(startX, 0, endX - startX, height);
     });
@@ -58,7 +61,7 @@ export const Waveform: React.FC<WaveformProps> = ({
     data.forEach((amplitude, i) => {
       const x = (i / data.length) * width;
       const barHeight = amplitude * (height - 10);
-      const timeAtBar = (i / data.length) * duration;
+      const timeAtBar = (i / data.length) * safeDuration;
       const isPast = timeAtBar <= currentTime;
 
       // Gradient for past/future
@@ -73,7 +76,7 @@ export const Waveform: React.FC<WaveformProps> = ({
     });
 
     // Draw playhead
-    const playheadX = (currentTime / duration) * width;
+    const playheadX = (currentTime / safeDuration) * width;
     ctx.strokeStyle = '#00ffff';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -89,10 +92,10 @@ export const Waveform: React.FC<WaveformProps> = ({
     ctx.fillStyle = gradient;
     ctx.fillRect(playheadX - 20, 0, 40, height);
 
-  }, [data, duration, currentTime, segments, height]);
+  }, [data, safeDuration, currentTime, segments, height]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current || !onSeek) return;
+    if (!containerRef.current || !onSeek || duration <= 0) return;
     const rect = containerRef.current.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const percent = x / rect.width;
@@ -100,7 +103,7 @@ export const Waveform: React.FC<WaveformProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current) return;
+    if (!containerRef.current || duration <= 0) return;
     const rect = containerRef.current.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const percent = x / rect.width;
@@ -108,8 +111,9 @@ export const Waveform: React.FC<WaveformProps> = ({
   };
 
   const formatTime = (time: number) => {
-    const minutes = Math.floor(time / 60);
-    const seconds = Math.floor(time % 60);
+    const safeTime = Number.isFinite(time) ? time : 0;
+    const minutes = Math.floor(safeTime / 60);
+    const seconds = Math.floor(safeTime % 60);
     return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
 
@@ -155,7 +159,7 @@ export const Waveform: React.FC<WaveformProps> = ({
         <div
           className="absolute top-1 px-2 py-0.5 rounded bg-[var(--color-bg-elevated)] text-xs font-mono text-[var(--color-accent)] pointer-events-none"
           style={{
-            left: `${(hoveredTime / duration) * 100}%`,
+            left: `${(hoveredTime / safeDuration) * 100}%`,
             transform: 'translateX(-50%)',
           }}
         >

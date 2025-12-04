@@ -5,8 +5,19 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-set-title",
     "opener:default",
     "dialog:default",
-    "fs:default"
+    "fs:default",
+    "fs:allow-read",
+    "fs:read-all",
+    {
+      "identifier": "fs:scope",
+      "allow": [
+        "$APPDATA/**/*",
+        "$HOME/**/*",
+        "**/*"
+      ]
+    }
   ]
 }

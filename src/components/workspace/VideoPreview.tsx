@@ -1,7 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { readBinaryFile } from '@tauri-apps/api/fs';
-import { Button } from '../ui/Button';
+import { readFile } from '@tauri-apps/plugin-fs';
 
 interface VideoPreviewProps {
   videoPath: string | null;
@@ -23,6 +21,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [src, setSrc] = useState<string>('');
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
   const blobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -32,13 +31,6 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       return;
     }
 
-    resolveAndSetSource(videoPath).catch((err) => {
-      console.error('Failed to resolve video source', err);
-      setLoadError(String(err));
-    });
-  }, [videoPath]);
-
-  const resolveAndSetSource = async (path: string) => {
     // Cleanup previous blob URL
     if (blobUrlRef.current) {
       URL.revokeObjectURL(blobUrlRef.current);
@@ -46,28 +38,49 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     }
 
     setLoadError(null);
+    setIsLoading(true);
 
-    // 1) Try convertFileSrc directly
-    const candidate = resolveVideoSrc(path);
-    if (candidate) {
-      setSrc(candidate);
-      if (videoRef.current) videoRef.current.load();
+    // If already a blob or http URL, use directly
+    if (videoPath.startsWith('blob:') || videoPath.startsWith('http')) {
+      setSrc(videoPath);
+      setIsLoading(false);
       return;
     }
 
-    // 2) Fallback: read file as blob via fs plugin
-    try {
-      const data = await readBinaryFile(path);
-      const blob = new Blob([new Uint8Array(data)], { type: 'video/mp4' });
-      const url = URL.createObjectURL(blob);
-      blobUrlRef.current = url;
-      setSrc(url);
-      if (videoRef.current) videoRef.current.load();
-    } catch (e) {
-      setLoadError(`Unable to load video file. ${e}`);
-      setSrc('');
-    }
-  };
+    // Read file via Tauri FS plugin and create blob URL
+    const cleanPath = videoPath.replace(/^file:\/\//, '');
+    console.log('[VideoPreview] Loading video from:', cleanPath);
+
+    readFile(cleanPath)
+      .then((data) => {
+        // Detect MIME type from extension
+        const ext = cleanPath.split('.').pop()?.toLowerCase();
+        const mimeType = ext === 'webm' ? 'video/webm' : ext === 'mov' ? 'video/quicktime' : 'video/mp4';
+
+        const blob = new Blob([data], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        blobUrlRef.current = url;
+        setSrc(url);
+        console.log('[VideoPreview] Created blob URL:', url);
+        if (videoRef.current) videoRef.current.load();
+      })
+      .catch((err) => {
+        console.error('[VideoPreview] Failed to read video file:', err);
+        setLoadError(`Failed to load video: ${err}`);
+        setSrc('');
+      })
+      .finally(() => {
+        setIsLoading(false);
+      });
+
+    // Cleanup on unmount or path change
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, [videoPath]);
 
   useEffect(() => {
     if (videoRef.current && Math.abs(videoRef.current.currentTime - currentTime) > 0.5) {
@@ -88,20 +101,27 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
 
   const handleTimeUpdate = () => {
     if (videoRef.current && onTimeUpdate) {
-      onTimeUpdate(videoRef.current.currentTime);
+      const time = videoRef.current.currentTime;
+      // Guard against NaN
+      onTimeUpdate(Number.isFinite(time) ? time : 0);
     }
   };
 
   const handleLoadedMetadata = () => {
     if (videoRef.current) {
-      setDuration(videoRef.current.duration);
-      onDurationChange?.(videoRef.current.duration);
+      const dur = videoRef.current.duration;
+      // Guard against NaN/Infinity (can happen if video fails to load properly)
+      const safeDur = Number.isFinite(dur) ? dur : 0;
+      setDuration(safeDur);
+      onDurationChange?.(safeDur);
     }
   };
 
   const formatTime = (time: number) => {
-    const minutes = Math.floor(time / 60);
-    const seconds = Math.floor(time % 60);
+    // Guard against NaN/Infinity
+    const safeTime = Number.isFinite(time) ? time : 0;
+    const minutes = Math.floor(safeTime / 60);
+    const seconds = Math.floor(safeTime % 60);
     return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   };
 
@@ -159,6 +179,13 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
           console.error("Video playback error:", err);
         }}
       />
+
+      {/* Loading indicator */}
+      {isLoading && (
+        <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+          <div className="w-12 h-12 border-4 border-white/30 border-t-white rounded-full animate-spin" />
+        </div>
+      )}
 
       {loadError && (
         <div className="absolute inset-0 bg-black/70 text-white flex items-center justify-center text-sm px-6 text-center">
@@ -245,23 +272,3 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     </div>
   );
 };
-
-function resolveVideoSrc(path: string): string {
-  // Tauri asset pipeline
-  try {
-    // @ts-expect-error: injected by Tauri at runtime
-    if (typeof window !== 'undefined' && window.__TAURI_METADATA__) {
-      // Always convert, even if already file://
-      return convertFileSrc(path.replace('file://', ''));
-    }
-  } catch {
-    // fall through
-  }
-
-  // Web or non-Tauri preview fallback
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('asset://')) {
-    return path;
-  }
-
-  return path.startsWith('file://') ? path : `file://${path}`;
-}
